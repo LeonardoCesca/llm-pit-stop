@@ -67,7 +67,10 @@ class LiteLLMAdapter:
             stream=True,
             n=1,
             num_retries=0,
+            max_retries=0,
+            fallbacks=[],
             max_completion_tokens=self._max_completion_tokens,
+            **{"no-log": True},
         )
         return TextStream(self._text_chunks(stream), getattr(stream, "aclose", None))
 
