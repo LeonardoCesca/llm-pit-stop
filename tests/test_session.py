@@ -3,7 +3,7 @@ from functools import wraps
 
 import pytest
 
-from llm_breakpoint import (
+from llm_pit_stop import (
     AsyncIterableAdapter,
     Breakpoint,
     FailureReason,
