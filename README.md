@@ -73,11 +73,13 @@ python -m coverage report --include="*/session.py" --fail-under=100
 python -m build
 ```
 
-Na validação local em Windows com CPython 3.11, 3.12, 3.13 e 3.14, cada suíte teve 40 testes simulados aprovados e um teste real pulado. O núcleo teve 100% de cobertura de linhas e branches em cada versão. O teste de stress executa 128 sessões concorrentes com streams controlados por eventos.
+Na validação local em Windows com CPython 3.11, 3.12, 3.13 e 3.14, cada suíte teve 42 testes simulados aprovados e um teste real pulado. O núcleo teve 100% de cobertura de linhas e branches em cada versão. O teste de stress executa 128 sessões concorrentes com streams controlados por eventos.
+
+Um teste adicional usou LiteLLM 1.113.5 com `openai/gpt-4o-mini` contra um endpoint HTTP/SSE simulado em loopback. Uma requisição local confirmou a recuperação do prefixo e o fechamento local.
 
 ### Integração real opt-in
 
-Instale `".[test,litellm]"` e configure `OPENAI_API_KEY` e `LLM_BREAKPOINT_LIVE_MODEL=openai/<modelo>` no ambiente. Para autorizar uma chamada ao modelo configurado, defina `LLM_BREAKPOINT_LIVE_CALL_BUDGET=1` e execute:
+Instale os extras com `python -m pip install ".[test,litellm]"` e configure `OPENAI_API_KEY` e `LLM_BREAKPOINT_LIVE_MODEL=openai/<modelo>` no ambiente. Defina `LLM_BREAKPOINT_LIVE_CALL_BUDGET=1` para autorizar uma chamada ao rodar o teste.
 
 ```sh
 python -m pytest -m live -rs -s
