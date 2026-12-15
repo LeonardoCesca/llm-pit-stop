@@ -104,7 +104,8 @@ class Breakpoint:
                     return
                 # A buffered iterator can yield without letting other tasks run.
                 await asyncio.sleep(0)
-            self._state = SessionState.COMPLETED
+            if self._state is SessionState.RUNNING:
+                self._state = SessionState.COMPLETED
         except (Exception, asyncio.CancelledError):
             if self._state is SessionState.RUNNING:
                 self._fail(FailureReason.PROVIDER_ERROR)
