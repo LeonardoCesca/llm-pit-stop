@@ -2,7 +2,7 @@
 
 import asyncio
 
-from llm_breakpoint import AsyncIterableAdapter, Breakpoint
+from llm_pit_stop import AsyncIterableAdapter, Breakpoint
 
 
 async def main() -> None:
