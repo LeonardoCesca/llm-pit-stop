@@ -1,4 +1,4 @@
-# SDD — LLM Breakpoint v0.1: Partial Response Recovery
+# SDD — llm-pit-stop v0.1: Partial Response Recovery
 
 **Status:** especificação para implementação. Substitui o escopo de inferência local do MVP anterior. Não representa implementação ou certificação realizada.
 
@@ -23,7 +23,7 @@ Fora do escopo: resume, KV Cache, GPU, modelos locais obrigatórios, interface g
 
 ```python
 import asyncio
-from llm_breakpoint import Breakpoint, LiteLLMAdapter
+from llm_pit_stop import Breakpoint, LiteLLMAdapter
 
 async def main():
     session = Breakpoint(LiteLLMAdapter(model="openai/<modelo>"))
@@ -62,10 +62,10 @@ Estados locais: `READY`, `RUNNING`, `PAUSED`, `COMPLETED`, `CANCELLED`, `FAILED`
 | Arquivo | Responsabilidade |
 |---|---|
 | `pyproject.toml` | Metadados, Python suportado e dependências opcionais |
-| `llm_breakpoint/__init__.py` | API pública |
-| `llm_breakpoint/contracts.py` | Estados, tipos e protocolo de adapter |
-| `llm_breakpoint/session.py` | Máquina de estados, buffer e controle de captura |
-| `llm_breakpoint/adapters.py` | Adapter LiteLLM e normalização de deltas textuais |
+| `llm_pit_stop/__init__.py` | API pública |
+| `llm_pit_stop/contracts.py` | Estados, tipos e protocolo de adapter |
+| `llm_pit_stop/session.py` | Máquina de estados, buffer e controle de captura |
+| `llm_pit_stop/adapters.py` | Adapter LiteLLM e normalização de deltas textuais |
 | `tests/test_session.py` | Testes de estados, integridade e concorrência |
 | `tests/test_adapters.py` | Testes do contrato, fechamento e eventos inválidos |
 | `examples/demo.py` | Demonstração reproduzível, sem credenciais por padrão |
@@ -112,10 +112,10 @@ Planejar dependências para manter o repositório funcional a cada commit sempre
 |---|---|
 | `SDD.md` | `docs(sdd): define partial response recovery and atomic commits` |
 | `pyproject.toml` | `build: configure package and optional provider dependency` |
-| `llm_breakpoint/contracts.py` | `feat(core): define session states and adapter protocol` |
-| `llm_breakpoint/session.py` | `feat(core): preserve streamed text on pause` |
-| `llm_breakpoint/adapters.py` | `feat(adapter): normalize provider text deltas` |
-| `llm_breakpoint/__init__.py` | `feat(api): expose public session interface` |
+| `llm_pit_stop/contracts.py` | `feat(core): define session states and adapter protocol` |
+| `llm_pit_stop/session.py` | `feat(core): preserve streamed text on pause` |
+| `llm_pit_stop/adapters.py` | `feat(adapter): normalize provider text deltas` |
+| `llm_pit_stop/__init__.py` | `feat(api): expose public session interface` |
 | `tests/test_session.py` | `test(core): verify pause recovery and race conditions` |
 | `tests/test_adapters.py` | `test(adapter): cover stream errors and closure` |
 | `examples/demo.py` | `docs(example): demonstrate partial response recovery` |
