@@ -2,11 +2,12 @@ import asyncio
 import os
 import sys
 from importlib.metadata import version
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from llm_breakpoint import (
+from llm_pit_stop import (
     AsyncIterableAdapter,
     Breakpoint,
     FailureReason,
@@ -248,7 +249,7 @@ def test_litellm_stream_without_close_reports_unknown(monkeypatch):
 def test_missing_litellm_is_reported_when_opening(monkeypatch):
     monkeypatch.setitem(sys.modules, "litellm", None)
     adapter = LiteLLMAdapter("openai/example")
-    with pytest.raises(RuntimeError, match=r"llm-breakpoint\[litellm\]"):
+    with pytest.raises(RuntimeError, match=r"llm-pit-stop\[litellm\]"):
         asyncio.run(adapter.open("prompt"))
 
 
@@ -261,20 +262,29 @@ def test_litellm_import_does_not_hide_broken_transitive_dependency(tmp_path, mon
 
 
 @pytest.mark.live
-def test_live_openai_via_litellm():
-    budget = os.environ.get("LLM_BREAKPOINT_LIVE_CALL_BUDGET")
-    model = os.environ.get("LLM_BREAKPOINT_LIVE_MODEL")
+def test_live_chat_completion_via_litellm():
+    budget = os.environ.get("LLM_PIT_STOP_LIVE_CALL_BUDGET")
     if budget is None:
         pytest.skip("BLOCKED: explicit one-call budget is absent")
     if budget != "1":
-        pytest.fail("LLM_BREAKPOINT_LIVE_CALL_BUDGET must be 1")
-    if not model or not os.environ.get("OPENAI_API_KEY"):
-        pytest.skip("BLOCKED: OpenAI model or credentials are absent")
-    if not model.startswith("openai/") or model == "openai/":
-        pytest.fail("LLM_BREAKPOINT_LIVE_MODEL must use openai/<model>")
+        pytest.fail("LLM_PIT_STOP_LIVE_CALL_BUDGET must be 1")
+
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+    model = os.environ.get("LLM_PIT_STOP_LIVE_MODEL")
+    if not model:
+        pytest.skip("BLOCKED: LLM_PIT_STOP_LIVE_MODEL is absent")
+    provider, _, model_id = model.partition("/")
+    credentials = {"openai": "OPENAI_API_KEY", "groq": "GROQ_API_KEY"}
+    if provider not in credentials or not model_id:
+        pytest.fail("LLM_PIT_STOP_LIVE_MODEL must use openai/<model> or groq/<model>")
+    credential = credentials[provider]
+    if not os.environ.get(credential):
+        pytest.skip(f"BLOCKED: {credential} is absent")
     pytest.importorskip("litellm", reason="BLOCKED: optional LiteLLM SDK is absent")
     print(
-        f"provider=OpenAI model={model} sdk=LiteLLM/{version('litellm')} "
+        f"provider={provider} model={model} sdk=LiteLLM/{version('litellm')} "
         "endpoint=Chat Completions budget=1 max_completion_tokens=128"
     )
 
@@ -298,7 +308,7 @@ def test_live_openai_via_litellm():
 
         session = Breakpoint(FirstText(), cancel_timeout=5)
         try:
-            await session.start("List the first twelve months in English.")
+            await session.start("Reply with exactly one word: READY.")
             async with asyncio.timeout(30):
                 while not session.get_response() and session.status().worker_pending:
                     await asyncio.sleep(0.01)
