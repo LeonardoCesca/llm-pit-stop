@@ -295,6 +295,21 @@ async def test_open_errors_are_sanitized(error, caplog, capsys):
     assert capsys.readouterr() == ("", "")
 
 
+@pytest.mark.parametrize("invalid_stream", [None, object()])
+@scenario
+async def test_invalid_stream_handle_fails_during_open(invalid_stream):
+    async def open_stream(prompt):
+        return invalid_stream
+
+    session = Breakpoint(Adapter(open_stream))
+    await session.start("prompt")
+    status = await settled(session)
+    assert status.state is SessionState.FAILED
+    assert status.failure is FailureReason.PROVIDER_ERROR
+    assert status.transport is TransportState.UNKNOWN
+    assert session.get_response() == ""
+
+
 @pytest.mark.parametrize("close_error", [OSError, asyncio.CancelledError])
 @scenario
 async def test_read_and_close_errors_preserve_the_prefix(close_error):
