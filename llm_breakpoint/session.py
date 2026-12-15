@@ -92,6 +92,8 @@ class Breakpoint:
         self._transport = TransportState.OPENING
         try:
             stream = await self._adapter.open(prompt)
+            if not isinstance(stream, TextStream):
+                raise TypeError("Adapter.open must return a TextStream")
             self._stream = stream
             if self._state is not SessionState.RUNNING:
                 return
