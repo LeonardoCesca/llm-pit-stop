@@ -1,4 +1,4 @@
-# LLM Breakpoint v0.1
+# llm-pit-stop v0.1
 
 Biblioteca Python para iniciar uma geração em streaming, interromper a captura e recuperar o prefixo textual recebido. Requer Python 3.11 a 3.14. O núcleo usa apenas a biblioteca padrão.
 
@@ -23,11 +23,11 @@ python -m pip install ".[litellm]"
 import asyncio
 import os
 
-from llm_breakpoint import Breakpoint, LiteLLMAdapter
+from llm_pit_stop import Breakpoint, LiteLLMAdapter
 
 
 async def main():
-    session = Breakpoint(LiteLLMAdapter(os.environ["LLM_BREAKPOINT_LIVE_MODEL"]))
+    session = Breakpoint(LiteLLMAdapter(os.environ["LLM_PIT_STOP_LIVE_MODEL"]))
     try:
         await session.start("Liste os meses do ano.")
         async with asyncio.timeout(30):
@@ -79,10 +79,18 @@ Um teste adicional usou LiteLLM 1.113.5 com `openai/gpt-4o-mini` contra um endpo
 
 ### Integração real opt-in
 
-Instale os extras com `python -m pip install ".[test,litellm]"` e configure `OPENAI_API_KEY` e `LLM_BREAKPOINT_LIVE_MODEL=openai/<modelo>` no ambiente. Defina `LLM_BREAKPOINT_LIVE_CALL_BUDGET=1` para autorizar uma chamada ao rodar o teste.
+Instale os extras com `python -m pip install ".[test,litellm]"`. Para usar o GPT-OSS 20B no plano gratuito da Groq, configure estas duas variáveis no arquivo `.env` na raiz do projeto e preencha a chave após o sinal de igual. As variáveis do ambiente têm prioridade sobre o arquivo. O modelo roda nos servidores da Groq e está sujeito à cota da conta. [Console de chaves da Groq](https://console.groq.com/keys) · [Limites do plano gratuito](https://console.groq.com/docs/rate-limits)
 
-```sh
+```dotenv
+GROQ_API_KEY=
+LLM_PIT_STOP_LIVE_MODEL=groq/openai/gpt-oss-20b
+```
+
+```powershell
+$env:LLM_PIT_STOP_LIVE_CALL_BUDGET = '1'
 python -m pytest -m live -rs -s
 ```
 
-O teste usa OpenAI Chat Completions via LiteLLM, solicita até 128 tokens de saída, pausa após o primeiro delta de texto recebido e verifica o prefixo e o fechamento local. A saída identifica provider, modelo, endpoint e versão do SDK quando a integração roda. A execução desta entrega ficou `SKIPPED/BLOCKED` por falta de opt-in e credencial. Foram feitas zero chamadas reais e a compatibilidade com combinações de provider, modelo e SDK ainda precisa de validação real.
+Para usar a API da OpenAI, configure `OPENAI_API_KEY` e use `LLM_PIT_STOP_LIVE_MODEL=openai/<modelo>`.
+
+O teste usa Chat Completions via LiteLLM, solicita até 128 tokens de saída, pausa após o primeiro delta de texto recebido e verifica o prefixo e o fechamento local. A saída identifica provider, modelo, endpoint e versão do SDK quando a integração roda. A validação real permanece pendente até que haja uma credencial do provider selecionado.
