@@ -53,6 +53,8 @@ class TextStream:
 
 
 class Adapter(Protocol):
+    """Open caller-configured streams without exposing provider details to the core."""
+
     async def open(self, prompt: str) -> TextStream:
         """Open a stream and transfer its ownership to the session.
 
