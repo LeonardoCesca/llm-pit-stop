@@ -94,11 +94,15 @@ class LiteLLMAdapter:
         *,
         max_completion_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        api_base: str | None = None,
+        api_key: str | None = None,
         on_finish_reason: Callable[[str], None] | None = None,
     ) -> None:
         self._model = model
         self._max_completion_tokens = max_completion_tokens
         self._reasoning_effort = reasoning_effort
+        self._api_base = api_base
+        self._api_key = api_key
         self._on_finish_reason = on_finish_reason
 
     async def open(self, prompt: str) -> TextStream:
@@ -112,6 +116,10 @@ class LiteLLMAdapter:
         options: dict[str, str | bool] = {"no-log": True}
         if self._reasoning_effort is not None:
             options["reasoning_effort"] = self._reasoning_effort
+        if self._api_base is not None:
+            options["api_base"] = self._api_base
+        if self._api_key is not None:
+            options["api_key"] = self._api_key
         stream = await acompletion(
             model=self._model,
             messages=[{"role": "user", "content": prompt}],
