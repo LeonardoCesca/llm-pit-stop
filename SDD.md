@@ -15,7 +15,7 @@ Não prometer acesso ao raciocínio interno, pausa computacional remota, reduç�
 - `get_response()`: retornar snapshot textual imutável dos fragmentos aceitos, na ordem de recebimento.
 - `status()`: consultar o estado local de execução e o estado separado do encerramento do transporte.
 - `cancel()`: cancelar definitivamente a sessão, preservando o texto já capturado.
-- Adapter genérico para iteráveis assíncronos de texto; primeiro adapter concreto para um provider via LiteLLM, como dependência opcional. Outros providers só serão declarados compatíveis após teste real da combinação modelo/endpoint/SDK.
+- Integração por adapters fornecidos pela aplicação. O núcleo aceita streams assíncronos de texto, inclusive eventos de SDK convertidos por um extrator fornecido pelo consumidor. LiteLLM é uma integração opcional e Groq é um exemplo de teste. Cada combinação de provider, modelo, endpoint e SDK precisa de validação real própria.
 
 Fora do escopo: resume, KV Cache, GPU, modelos locais obrigatórios, interface gráfica, rollback, fork, análise semântica, reconstrução de JSON incompleto e novos pedidos automáticos ao provider.
 
@@ -23,10 +23,10 @@ Fora do escopo: resume, KV Cache, GPU, modelos locais obrigatórios, interface g
 
 ```python
 import asyncio
-from llm_pit_stop import Breakpoint, LiteLLMAdapter
+from llm_pit_stop import Adapter, Breakpoint
 
-async def main():
-    session = Breakpoint(LiteLLMAdapter(model="openai/<modelo>"))
+async def capture(adapter: Adapter):
+    session = Breakpoint(adapter)
     try:
         await session.start("Analise este código")
         await asyncio.sleep(2)  # apenas exemplo; não é condição de prontidão
@@ -36,7 +36,6 @@ async def main():
     finally:
         await session.cancel()
 
-asyncio.run(main())
 ```
 
 `start`, `pause` e `cancel` são assíncronos. `get_response` e `status` são leituras síncronas sem I/O. O uso deve ocorrer no mesmo event loop; acesso entre threads não é suportado na v0.1. A API não reinicia uma sessão terminal. Para outra execução, criar nova instância.
@@ -65,7 +64,7 @@ Estados locais: `READY`, `RUNNING`, `PAUSED`, `COMPLETED`, `CANCELLED`, `FAILED`
 | `llm_pit_stop/__init__.py` | API pública |
 | `llm_pit_stop/contracts.py` | Estados, tipos e protocolo de adapter |
 | `llm_pit_stop/session.py` | Máquina de estados, buffer e controle de captura |
-| `llm_pit_stop/adapters.py` | Adapter LiteLLM e normalização de deltas textuais |
+| `llm_pit_stop/adapters.py` | Adapters para streams de texto, eventos de SDK e LiteLLM opcional |
 | `tests/test_session.py` | Testes de estados, integridade e concorrência |
 | `tests/test_adapters.py` | Testes do contrato, fechamento e eventos inválidos |
 | `examples/demo.py` | Demonstração reproduzível, sem credenciais por padrão |
