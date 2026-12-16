@@ -88,9 +88,18 @@ class _Event(Protocol):
 class LiteLLMAdapter:
     """Capture the first completion's visible text deltas through LiteLLM."""
 
-    def __init__(self, model: str, *, max_completion_tokens: int | None = None) -> None:
+    def __init__(
+        self,
+        model: str,
+        *,
+        max_completion_tokens: int | None = None,
+        reasoning_effort: str | None = None,
+        on_finish_reason: Callable[[str], None] | None = None,
+    ) -> None:
         self._model = model
         self._max_completion_tokens = max_completion_tokens
+        self._reasoning_effort = reasoning_effort
+        self._on_finish_reason = on_finish_reason
 
     async def open(self, prompt: str) -> TextStream:
         try:
@@ -100,6 +109,9 @@ class LiteLLMAdapter:
                 raise
             raise RuntimeError("Install llm-pit-stop[litellm] to use LiteLLMAdapter") from None
 
+        options: dict[str, str | bool] = {"no-log": True}
+        if self._reasoning_effort is not None:
+            options["reasoning_effort"] = self._reasoning_effort
         stream = await acompletion(
             model=self._model,
             messages=[{"role": "user", "content": prompt}],
@@ -109,18 +121,21 @@ class LiteLLMAdapter:
             max_retries=0,
             fallbacks=[],
             max_completion_tokens=self._max_completion_tokens,
-            **{"no-log": True},
+            **options,
         )
         return TextStream(self._text_chunks(stream), getattr(stream, "aclose", None))
 
-    @staticmethod
-    async def _text_chunks(events: AsyncIterable[_Event]) -> AsyncIterator[str]:
+    async def _text_chunks(self, events: AsyncIterable[_Event]) -> AsyncIterator[str]:
         async for event in events:
             # Usage-only, role-only and tool-call events may have no visible text.
             await asyncio.sleep(0)
             for choice in event.choices:
                 if choice.index != 0:
                     continue
+                if self._on_finish_reason is not None:
+                    reason = getattr(choice, "finish_reason", None)
+                    if isinstance(reason, str):
+                        self._on_finish_reason(reason)
                 content = choice.delta.content
                 if content is not None:
                     yield content
