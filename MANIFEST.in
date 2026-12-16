@@ -1,0 +1,4 @@
+include teste_manual.py
+include examples/demo.py
+include examples/groq_usage.py
+include examples/token_reports.py
