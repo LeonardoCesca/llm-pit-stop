@@ -1,6 +1,6 @@
 # llm-pit-stop v0.1
 
-Biblioteca Python para iniciar uma geração em streaming, interromper a captura e recuperar o prefixo textual recebido. Requer Python 3.11 a 3.14. O núcleo usa apenas a biblioteca padrão.
+Biblioteca Python para capturar e recuperar o prefixo textual de uma geração em streaming. A aplicação escolhe e configura o provider, e o llm-pit-stop controla o buffer, a pausa e a limpeza local. O núcleo usa apenas a biblioteca padrão e requer Python 3.11 a 3.14.
 
 ## Instalação e demonstração
 
@@ -11,7 +11,31 @@ python -m pip install .
 python -m examples.demo
 ```
 
-Use `AsyncIterableAdapter(factory)` quando a aplicação já fornece um iterável assíncrono de strings. A fábrica recebe o prompt e retorna um novo iterável para cada execução, diretamente ou por meio de uma corrotina. Um adapter próprio pode implementar `open(prompt)` e devolver `TextStream(chunks, close)`. O callback assíncrono `close` é opcional e o núcleo o chama uma vez depois que a leitura termina. Até devolver `TextStream`, o adapter é responsável por liberar os recursos que abriu.
+## Conectar um provider
+
+| O que a aplicação fornece | API pública |
+| --- | --- |
+| Um iterável assíncrono de fragmentos de texto | `AsyncIterableAdapter(factory)` |
+| Um iterável assíncrono de eventos do SDK | `EventStreamAdapter(factory, text_from_event=extract_text)` |
+| Um cliente com abertura e fechamento próprios | Implemente `Adapter.open(prompt)` e retorne `TextStream(chunks, close)`. |
+
+A fábrica recebe o prompt e cria um stream por execução, diretamente ou por meio de uma corrotina. Você configura o cliente, a credencial, o modelo e o endpoint na aplicação. Este exemplo extrai o campo `text_delta` dos eventos do cliente.
+
+```python
+from llm_pit_stop import Breakpoint, EventStreamAdapter
+
+
+def new_session(client):
+    adapter = EventStreamAdapter(
+        factory=client.stream,
+        text_from_event=lambda event: event.get("text_delta"),
+    )
+    return Breakpoint(adapter)
+```
+
+O extrator retorna um fragmento de texto visível ou `None` para ignorar o evento. Os adapters genéricos usam `aclose()` do stream ou do iterador quando disponível. Para um SDK com outra forma de fechamento, passe um callback assíncrono em `TextStream(chunks, close)`. O núcleo chama esse callback no máximo uma vez, após interromper a leitura. Até devolver `TextStream`, o adapter é responsável por liberar os recursos que abriu.
+
+### LiteLLM opcional
 
 Para usar LiteLLM, instale o extra, configure a credencial do provider no ambiente e informe um modelo com streaming textual. O exemplo pausa após observar texto no buffer. Em uma aplicação, o evento que chama `pause()` pode vir do consumidor.
 
@@ -73,17 +97,20 @@ python -m coverage report --include="*/session.py" --fail-under=100
 python -m build
 ```
 
-Na validação local em Windows com CPython 3.11, 3.12, 3.13 e 3.14, cada suíte teve 42 testes simulados aprovados e um teste real pulado. O núcleo teve 100% de cobertura de linhas e branches em cada versão. O teste de stress executa 128 sessões concorrentes com streams controlados por eventos.
+Na validação local em Windows com CPython 3.11, 3.12, 3.13 e 3.14, cada suíte teve 44 testes simulados aprovados e um teste real pulado. A biblioteca teve 100% de cobertura de linhas e branches em cada versão. O teste de stress executa 128 sessões concorrentes com streams controlados por eventos.
 
 Um teste adicional usou LiteLLM 1.113.5 com `openai/gpt-4o-mini` contra um endpoint HTTP/SSE simulado em loopback. Uma requisição local confirmou a recuperação do prefixo e o fechamento local.
 
 ### Integração real opt-in
 
-Instale os extras com `python -m pip install ".[test,litellm]"`. Para usar o GPT-OSS 20B no plano gratuito da Groq, configure estas duas variáveis no arquivo `.env` na raiz do projeto e preencha a chave após o sinal de igual. As variáveis do ambiente têm prioridade sobre o arquivo. O modelo roda nos servidores da Groq e está sujeito à cota da conta. [Console de chaves da Groq](https://console.groq.com/keys) · [Limites do plano gratuito](https://console.groq.com/docs/rate-limits)
+Instale os extras com `python -m pip install ".[test,litellm]"`. Escolha em `LLM_PIT_STOP_LIVE_MODEL` um modelo com Chat Completions em streaming aceito pelo LiteLLM e configure a autenticação de acordo com o provider. Se o teste precisar verificar uma variável de credencial antes da chamada, informe o **nome** dessa variável em `LLM_PIT_STOP_LIVE_KEY_ENV`. Para os prefixos `groq/` e `openai/`, a verificação usa `GROQ_API_KEY` e `OPENAI_API_KEY` por padrão. As variáveis do ambiente têm prioridade sobre o arquivo `.env` da raiz.
+
+A configuração abaixo é um exemplo de teste com GPT-OSS 20B via Groq. O modelo roda nos servidores da Groq e está sujeito à cota da conta. [Console de chaves da Groq](https://console.groq.com/keys) · [Limites do plano gratuito](https://console.groq.com/docs/rate-limits)
 
 ```dotenv
 GROQ_API_KEY=
 LLM_PIT_STOP_LIVE_MODEL=groq/openai/gpt-oss-20b
+LLM_PIT_STOP_LIVE_KEY_ENV=GROQ_API_KEY
 ```
 
 ```powershell
@@ -91,6 +118,4 @@ $env:LLM_PIT_STOP_LIVE_CALL_BUDGET = '1'
 python -m pytest -m live -rs -s
 ```
 
-Para usar a API da OpenAI, configure `OPENAI_API_KEY` e use `LLM_PIT_STOP_LIVE_MODEL=openai/<modelo>`.
-
-O teste usa Chat Completions via LiteLLM, solicita até 128 tokens de saída, pausa após o primeiro delta de texto recebido e verifica o prefixo e o fechamento local. A saída identifica provider, modelo, endpoint e versão do SDK quando a integração roda. A validação real permanece pendente até que haja uma credencial do provider selecionado.
+O teste solicita até 128 tokens de saída, pausa após o primeiro delta de texto recebido e verifica o prefixo e o fechamento local. A saída identifica provider, modelo, endpoint e versão do SDK quando a integração roda. Cada combinação de provider, modelo e SDK precisa de validação real própria.
