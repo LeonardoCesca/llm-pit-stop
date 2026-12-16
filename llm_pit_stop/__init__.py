@@ -1,6 +1,6 @@
 """Recover the text received before stopping a streamed response."""
 
-from .adapters import AsyncIterableAdapter, LiteLLMAdapter
+from .adapters import AsyncIterableAdapter, EventStreamAdapter, LiteLLMAdapter
 from .contracts import (
     Adapter,
     FailureReason,
@@ -15,6 +15,7 @@ __all__ = [
     "Adapter",
     "AsyncIterableAdapter",
     "Breakpoint",
+    "EventStreamAdapter",
     "FailureReason",
     "LiteLLMAdapter",
     "SessionState",
