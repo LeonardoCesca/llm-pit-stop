@@ -158,7 +158,14 @@ def test_event_stream_adapter_pauses_and_closes_caller_configured_providers(
     asyncio.run(run())
 
 
-def test_litellm_extracts_only_first_choice_visible_text(monkeypatch):
+@pytest.mark.parametrize(
+    "connection",
+    [
+        {},
+        {"api_base": "https://provider.example/v1", "api_key": "fixture-credential"},
+    ],
+)
+def test_litellm_extracts_only_first_choice_visible_text(monkeypatch, connection):
     async def run():
         requests = []
         closed = []
@@ -180,7 +187,9 @@ def test_litellm_extracts_only_first_choice_visible_text(monkeypatch):
             return Stream()
 
         fake_sdk(monkeypatch, acompletion)
-        session = Breakpoint(LiteLLMAdapter("openai/example", max_completion_tokens=128))
+        session = Breakpoint(
+            LiteLLMAdapter("openai/example", max_completion_tokens=128, **connection)
+        )
         await session.start("prompt")
         status = await settled(session)
         assert status.state is SessionState.COMPLETED
@@ -198,6 +207,7 @@ def test_litellm_extracts_only_first_choice_visible_text(monkeypatch):
                 "fallbacks": [],
                 "max_completion_tokens": 128,
                 "no-log": True,
+                **connection,
             }
         ]
 
