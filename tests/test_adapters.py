@@ -36,10 +36,11 @@ def event(*choices):
     return SimpleNamespace(choices=list(choices))
 
 
-def choice(content=None, index=0, **other_fields):
+def choice(content=None, index=0, finish_reason=None, **other_fields):
     return SimpleNamespace(
         index=index,
         delta=SimpleNamespace(content=content, **other_fields),
+        finish_reason=finish_reason,
     )
 
 
@@ -199,6 +200,42 @@ def test_litellm_extracts_only_first_choice_visible_text(monkeypatch):
                 "no-log": True,
             }
         ]
+
+    asyncio.run(run())
+
+
+def test_litellm_reports_token_limit_when_stream_contains_only_reasoning(monkeypatch):
+    async def run():
+        requests = []
+        reasons = []
+
+        async def acompletion(**kwargs):
+            requests.append(kwargs)
+
+            async def events():
+                yield event(choice(reasoning_content="internal text"))
+                yield event(choice(index=1, finish_reason="stop"), choice(finish_reason="length"))
+
+            return events()
+
+        fake_sdk(monkeypatch, acompletion)
+        session = Breakpoint(
+            LiteLLMAdapter(
+                "groq/openai/gpt-oss-20b",
+                max_completion_tokens=1024,
+                reasoning_effort="low",
+                on_finish_reason=reasons.append,
+            )
+        )
+        await session.start("prompt")
+        status = await settled(session)
+        assert status.state is SessionState.COMPLETED
+        assert status.transport is TransportState.CLOSED
+        assert session.get_response() == ""
+        assert reasons == ["length"]
+        assert len(requests) == 1
+        assert requests[0]["reasoning_effort"] == "low"
+        assert requests[0]["max_completion_tokens"] == 1024
 
     asyncio.run(run())
 
