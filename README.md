@@ -99,7 +99,23 @@ Para usar o adaptador opcional LiteLLM, instale o extra correspondente à sua fo
 - Com um wheel local, use `python -m pip install "./llm_pit_stop-0.1.0-py3-none-any.whl[litellm]"`.
 - Na raiz do repositório, use `python -m pip install ".[litellm]"`.
 
-Configure a credencial do provider no ambiente e defina `LLM_PIT_STOP_LIVE_MODEL` com um modelo que ofereça Chat Completions em streaming. Para testar pela Groq no PowerShell, preencha `GROQ_API_KEY` no ambiente e defina o modelo como abaixo. [Configuração de providers no LiteLLM](https://docs.litellm.ai/docs/providers)
+#### OpenAI, Anthropic ou Groq
+
+Escolha um provider e configure a chave dele no ambiente do terminal. Use o bloco do provider escolhido para selecionar o modelo. Os três blocos usam o mesmo arquivo Python mais abaixo. [Configuração de providers no LiteLLM](https://docs.litellm.ai/docs/providers)
+
+**OpenAI** usa `OPENAI_API_KEY`. [OpenAI no LiteLLM](https://docs.litellm.ai/docs/providers/openai)
+
+```powershell
+$env:LLM_PIT_STOP_LIVE_MODEL = 'openai/gpt-6-luna'
+```
+
+**Anthropic** usa `ANTHROPIC_API_KEY`. [Anthropic no LiteLLM](https://docs.litellm.ai/docs/providers/anthropic)
+
+```powershell
+$env:LLM_PIT_STOP_LIVE_MODEL = 'anthropic/claude-haiku-5-5'
+```
+
+**Groq** usa `GROQ_API_KEY`. [Groq no LiteLLM](https://docs.litellm.ai/docs/providers/groq)
 
 ```powershell
 $env:LLM_PIT_STOP_LIVE_MODEL = 'groq/openai/gpt-oss-20b'
@@ -130,6 +146,21 @@ async def main():
 
 
 asyncio.run(main())
+```
+
+#### OpenCode Console
+
+Configure `OPENCODE_API_KEY` com sua chave do OpenCode Console. No arquivo `primeiro_stream.py`, substitua as linhas que leem `model` e criam `session` pelo bloco abaixo, com a mesma indentação dentro de `main()`. Em seguida, rode `python primeiro_stream.py`. O prefixo `openai/` seleciona o formato Chat Completions no LiteLLM, e `api_base` envia a chamada ao OpenCode Console. [API de inferência do OpenCode](https://opencode.ai/docs/console/api/inference/)
+
+```python
+    session = Breakpoint(
+        LiteLLMAdapter(
+            "openai/glm-5.3",
+            api_base="https://opencode.ai/inference/openai/v1",
+            api_key=os.environ["OPENCODE_API_KEY"],
+            max_completion_tokens=1024,
+        )
+    )
 ```
 
 O adapter lê `choices[].delta.content` da escolha de índice zero. O prefixo conserva espaços, repetições, quebras de linha e JSON incompleto. O adapter solicita streaming pela API de chat completions do SDK. [Documentação de streaming do LiteLLM](https://docs.litellm.ai/docs/completion/stream)
