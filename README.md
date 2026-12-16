@@ -1,17 +1,73 @@
-# llm-pit-stop v0.1
+# llm-pit-stop
 
-Biblioteca Python para capturar e recuperar o prefixo textual de uma geração em streaming. A aplicação escolhe e configura o provider, e o llm-pit-stop controla o buffer, a pausa e a limpeza local. O núcleo usa apenas a biblioteca padrão e requer Python 3.11 a 3.14.
+Pause a captura de uma resposta de LLM em streaming e recupere o texto já recebido. A aplicação escolhe o provider. O llm-pit-stop gerencia o buffer e o fechamento local. Requer Python 3.11 a 3.14.
 
-## Instalação e demonstração
+## 1. Instalar
 
-A partir da raiz do repositório, instale o pacote e rode a demonstração local. Ela usa um stream simulado, pausa depois de um prefixo conhecido e mostra os estados local e do transporte.
+Use este comando quando a versão estiver publicada no PyPI.
 
 ```sh
-python -m pip install .
-python -m examples.demo
+python -m pip install llm-pit-stop
 ```
 
-## Conectar um provider
+Para testar antes da publicação, use uma destas opções.
+
+- Se recebeu o arquivo wheel, rode `python -m pip install ./llm_pit_stop-0.1.0-py3-none-any.whl` na pasta em que ele foi baixado.
+- Se clonou o repositório, rode `python -m pip install .` na pasta do `pyproject.toml`.
+
+O nome para instalar é `llm-pit-stop`. No código Python, importe de `llm_pit_stop`.
+
+## 2. Rodar a demo sem chave de API
+
+```sh
+python -m llm_pit_stop
+```
+
+A demo pausa após receber o primeiro trecho de um stream simulado. Você verá a saída abaixo.
+
+```text
+Análise
+Primeira parte da resposta.
+Na pausa: PAUSED / CLOSE_REQUESTED
+Após a limpeza: CANCELLED / CLOSED
+```
+
+## 3. Usar a biblioteca no seu código
+
+Salve o exemplo como `primeiro_teste.py` e execute `python primeiro_teste.py` no ambiente em que instalou o pacote.
+
+```python
+import asyncio
+
+from llm_pit_stop import AsyncIterableAdapter, Breakpoint
+
+
+async def main():
+    primeiro_trecho = asyncio.Event()
+
+    async def simular_stream(prompt):
+        yield f"Primeiro trecho sobre {prompt}."
+        primeiro_trecho.set()
+        # Simula uma leitura que ainda aguarda a próxima parte.
+        await asyncio.Future()
+
+    session = Breakpoint(AsyncIterableAdapter(simular_stream))
+    try:
+        await session.start("Python")
+        await asyncio.wait_for(primeiro_trecho.wait(), timeout=5)
+        await session.pause()
+        print(session.get_response())
+        print(session.status().state)
+    finally:
+        await session.cancel()
+
+
+asyncio.run(main())
+```
+
+O script imprime `Primeiro trecho sobre Python.` e `PAUSED`. Em uma aplicação, chame `pause()` quando a pessoa pedir para parar e use `get_response()` para exibir ou salvar o texto. O `finally` aguarda a limpeza mesmo quando a aplicação encontra um erro.
+
+## 4. Conectar um provider real
 
 | O que a aplicação fornece | API pública |
 | --- | --- |
@@ -35,13 +91,21 @@ def new_session(client):
 
 O extrator retorna um fragmento de texto visível ou `None` para ignorar o evento. Os adapters genéricos usam `aclose()` do stream ou do iterador quando disponível. Para um SDK com outra forma de fechamento, passe um callback assíncrono em `TextStream(chunks, close)`. O núcleo chama esse callback no máximo uma vez, após interromper a leitura. Até devolver `TextStream`, o adapter é responsável por liberar os recursos que abriu.
 
-### LiteLLM opcional
+### Exemplo com LiteLLM
 
-Para usar LiteLLM, instale o extra, configure a credencial do provider no ambiente e informe um modelo com streaming textual. O exemplo pausa após observar texto no buffer. Em uma aplicação, o evento que chama `pause()` pode vir do consumidor.
+Para usar o adaptador opcional LiteLLM, instale o extra correspondente à sua forma de instalação.
 
-```sh
-python -m pip install ".[litellm]"
+- Pelo PyPI, use `python -m pip install "llm-pit-stop[litellm]"` após a publicação.
+- Com um wheel local, use `python -m pip install "./llm_pit_stop-0.1.0-py3-none-any.whl[litellm]"`.
+- Na raiz do repositório, use `python -m pip install ".[litellm]"`.
+
+Configure a credencial do provider no ambiente e defina `LLM_PIT_STOP_LIVE_MODEL` com um modelo que ofereça Chat Completions em streaming. Para testar pela Groq no PowerShell, preencha `GROQ_API_KEY` no ambiente e defina o modelo como abaixo. [Configuração de providers no LiteLLM](https://docs.litellm.ai/docs/providers)
+
+```powershell
+$env:LLM_PIT_STOP_LIVE_MODEL = 'groq/openai/gpt-oss-20b'
 ```
+
+Salve como `primeiro_stream.py` e rode `python primeiro_stream.py` no mesmo terminal. O script faz uma chamada real.
 
 ```python
 import asyncio
@@ -51,15 +115,16 @@ from llm_pit_stop import Breakpoint, LiteLLMAdapter
 
 
 async def main():
-    session = Breakpoint(LiteLLMAdapter(os.environ["LLM_PIT_STOP_LIVE_MODEL"]))
+    model = os.environ["LLM_PIT_STOP_LIVE_MODEL"]
+    session = Breakpoint(LiteLLMAdapter(model, max_completion_tokens=1024))
     try:
-        await session.start("Liste os meses do ano.")
+        await session.start("Explique em duas frases por que o céu é azul.")
         async with asyncio.timeout(30):
             while session.status().worker_pending and not session.get_response():
                 await asyncio.sleep(0.05)
         await session.pause()
-        print(session.get_response())
-        print(session.status())
+        texto = session.get_response()
+        print(texto if texto else session.status())
     finally:
         await session.cancel()
 
@@ -68,6 +133,8 @@ asyncio.run(main())
 ```
 
 O adapter lê `choices[].delta.content` da escolha de índice zero. O prefixo conserva espaços, repetições, quebras de linha e JSON incompleto. O adapter solicita streaming pela API de chat completions do SDK. [Documentação de streaming do LiteLLM](https://docs.litellm.ai/docs/completion/stream)
+
+Na árvore do repositório ou no pacote-fonte, `python teste_manual.py` oferece uma demonstração interativa. Você digita a pergunta e avança com Enter. O modo `python teste_manual.py --live` carrega a configuração do `.env` junto ao script e autoriza uma chamada real.
 
 ## API e limites
 
@@ -119,3 +186,19 @@ python -m pytest -m live -rs -s
 ```
 
 O teste solicita até 128 tokens de saída, pausa após o primeiro delta de texto recebido e verifica o prefixo e o fechamento local. A saída identifica provider, modelo, endpoint e versão do SDK quando a integração roda. Cada combinação de provider, modelo e SDK precisa de validação real própria.
+
+### Comparar consumo na Groq
+
+O teste manual mede os tokens de texto preservado quando o tokenizer está disponível e registra separadamente o consumo informado pela Groq. Ele usa o SDK da Groq para ler os dados enviados pelo provider no stream. Cada execução com `--live` faz uma chamada.
+
+```powershell
+python -m pip install ".[groq]"
+$pergunta = 'Explique em duas etapas quanto é 6 vezes 7.'
+python teste_manual.py --live --prompt $pergunta --report completa.json
+python teste_manual.py --live --prompt $pergunta --report interrompida.json
+python teste_manual.py --compare completa.json interrompida.json
+```
+
+Na primeira execução, pressione Enter até ela terminar. Na segunda, pressione `q` na etapa em que deseja parar. Use o mesmo modelo, limite e esforço de raciocínio. Os relatórios contêm métricas e o identificador da requisição quando disponível. A pergunta é representada por um hash.
+
+Se a interrupção acontecer antes do quadro final de uso da Groq, a comparação deixa a economia como desconhecida. Se você obtiver a contagem de saída nos logs da mesma requisição, passe o valor à comparação com `--reported-completion-tokens N`. A diferença entre duas execuções é uma observação, pois o modelo pode gerar respostas diferentes. [Métricas e logs do projeto na Groq](https://console.groq.com/docs/projects)
