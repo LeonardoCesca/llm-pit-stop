@@ -10,6 +10,7 @@ import pytest
 from llm_pit_stop import (
     AsyncIterableAdapter,
     Breakpoint,
+    EventStreamAdapter,
     FailureReason,
     LiteLLMAdapter,
     SessionState,
@@ -105,6 +106,53 @@ def test_generic_stream_without_close_reports_unknown():
         status = await settled(session)
         assert status.state is SessionState.COMPLETED
         assert status.transport is TransportState.UNKNOWN
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("make_event", "extract_text"),
+    [
+        (lambda text: {"delta": text}, lambda event: event.get("delta")),
+        (lambda text: SimpleNamespace(piece=text), lambda event: event.piece),
+    ],
+)
+def test_event_stream_adapter_pauses_and_closes_caller_configured_providers(
+    make_event, extract_text
+):
+    async def run():
+        reading_tail = asyncio.Event()
+        prompts = []
+        cleanup = []
+
+        async def factory(prompt):
+            prompts.append(prompt)
+
+            async def events():
+                try:
+                    yield make_event(None)
+                    yield make_event(" prefix\n")
+                    yield make_event(" prefix\n")
+                    reading_tail.set()
+                    await asyncio.Future()
+                finally:
+                    cleanup.append("closed")
+
+            return events()
+
+        session = Breakpoint(EventStreamAdapter(factory, text_from_event=extract_text))
+        try:
+            await session.start("request")
+            await asyncio.wait_for(reading_tail.wait(), timeout=5)
+            await session.pause()
+            assert session.status().state is SessionState.PAUSED
+            assert session.get_response() == " prefix\n prefix\n"
+        finally:
+            await session.cancel()
+
+        assert session.status().transport is TransportState.CLOSED
+        assert prompts == ["request"]
+        assert cleanup == ["closed"]
 
     asyncio.run(run())
 
@@ -275,12 +323,11 @@ def test_live_chat_completion_via_litellm():
     model = os.environ.get("LLM_PIT_STOP_LIVE_MODEL")
     if not model:
         pytest.skip("BLOCKED: LLM_PIT_STOP_LIVE_MODEL is absent")
-    provider, _, model_id = model.partition("/")
-    credentials = {"openai": "OPENAI_API_KEY", "groq": "GROQ_API_KEY"}
-    if provider not in credentials or not model_id:
-        pytest.fail("LLM_PIT_STOP_LIVE_MODEL must use openai/<model> or groq/<model>")
-    credential = credentials[provider]
-    if not os.environ.get(credential):
+    provider, separator, _ = model.partition("/")
+    provider = provider if separator else "auto"
+    default_credentials = {"openai": "OPENAI_API_KEY", "groq": "GROQ_API_KEY"}
+    credential = os.environ.get("LLM_PIT_STOP_LIVE_KEY_ENV") or default_credentials.get(provider)
+    if credential and not os.environ.get(credential):
         pytest.skip(f"BLOCKED: {credential} is absent")
     pytest.importorskip("litellm", reason="BLOCKED: optional LiteLLM SDK is absent")
     print(
