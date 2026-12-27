@@ -146,10 +146,9 @@ class TextDecoder:
                 original = list(self._take(hit.end))
                 if self._include:
                     output.extend(original)
-                if output:
-                    yield "".join(output)
-                    output.clear()
-                yield hit
+                prefix = "".join(output)
+                output.clear()
+                yield Marker(hit.index, hit.start, hit.end, prefix)
                 # Replay only the lookahead, with its original left boundary.
                 self._raw.extend(replay)
                 self._raw, replay = deque(), self._raw
