@@ -214,3 +214,11 @@ def test_context_exit_and_history_cap():
     assert source.reads == source.closes == 1
     assert collector == [{"a": -1}, {"a": 2}]
     assert session.report.reason == "USER_CANCEL"
+
+
+def test_a_proven_marker_closes_before_returning_the_last_prefix():
+    source = Source("prefix!discarded", "unread")
+    session = Guard.text(stop_at="!").wrap(source)
+    assert next(session) == "prefix"
+    assert session.report.reason == "STOP_MARKER"
+    assert (source.reads, source.closes) == (1, 1)
