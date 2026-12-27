@@ -4,7 +4,7 @@ import json
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from enum import StrEnum
-from time import monotonic
+from time import perf_counter
 
 from .decoders import Decoder, Invalid, Marker, Record, Unit
 from .rules import Action, Decision, Rule, evaluate
@@ -80,7 +80,7 @@ class _Engine:
         self._accepted = 0
         self._chunks = 0
         self._truncated = False
-        self._started = monotonic()
+        self._started = perf_counter()
         self._ended: float | None = None
         self._partial: str | bytes = decoder.partial[:0]
         self._decision = Decision(Action.CONTINUE)
@@ -95,7 +95,7 @@ class _Engine:
 
     @property
     def report(self) -> GuardReport:
-        end = self._ended if self._ended is not None else monotonic()
+        end = self._ended if self._ended is not None else perf_counter()
         return GuardReport(
             self.state, self._decision.action, self._decision.reason, self._decision.rule,
             self._decision.field, self._index or None, self._accepted, self._chunks,
@@ -124,7 +124,7 @@ class _Engine:
         if self.local_close == "FAILED" and self.state is GuardState.COMPLETED:
             self.state = GuardState.ERROR
             self._decision = Decision(Action.CANCEL, "CLOSE_ERROR")
-        self._ended = monotonic()
+        self._ended = perf_counter()
         self._event(self.state.value)
 
     def _decide(self, decision: Decision) -> None:
@@ -232,8 +232,10 @@ class _Engine:
         if isinstance(unit, str):
             return unit
         if isinstance(unit, Marker):
-            self._marker = unit
+            self._marker = Marker(unit.index, unit.start, unit.end)
             self._decide(Decision(self._marker_action, "STOP_MARKER"))
+            if unit.prefix:
+                return unit.prefix
         elif isinstance(unit, Invalid):
             self._index += 1
             self._decide(Decision(Action.CANCEL, unit.reason))
