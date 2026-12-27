@@ -35,6 +35,12 @@ Após a limpeza: CANCELLED / CLOSED
 
 `PAUSED` indica que a captura foi congelada. `CLOSED` indica que o callback de fechamento local foi concluído. O texto recebido até a pausa continua disponível.
 
+### Experimente a interrupção automática na 0.2.0
+
+Instale um artefato local da 0.2.0 ou, quando a versão estiver disponível no PyPI, rode `python -m pip install llm-pit-stop==0.2.0` no mesmo ambiente virtual. Execute `python -m llm_pit_stop.guard_demo`. Na fonte de teste, o Guard lê três blocos e entrega dois registros. O terceiro viola a regra `AllowedValues`, então 47 blocos deixam de ser solicitados.
+
+Para escolher o ponto de parada no seu código, veja os exemplos de `Guard.text`, `Guard.jsonl` e `wrap_adapter`. [Interrupção automática no README](https://github.com/LeonardoCesca/llm-pit-stop#3-interromper-automaticamente-o-stream)
+
 ## 2. Use a biblioteca no seu código
 
 Salve o código abaixo como `primeiro_teste.py`. Execute `python primeiro_teste.py` no ambiente virtual ou substitua `python` pelo caminho do executável usado acima.
