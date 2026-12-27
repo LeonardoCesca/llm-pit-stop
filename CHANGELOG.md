@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.2.0
+
+- `Guard.text` interrompe streams por marcadores literais ou palavras Unicode e preserva o texto aprovado.
+- `Guard.jsonl` valida objetos JSON Lines e aplica regras locais em ordem. Pode pausar, cancelar ou entregar cada registro.
+- Sessões síncronas e assíncronas compartilham o mesmo motor. Adaptadores existentes podem usar `wrap_adapter`.
+- Relatórios e eventos registram decisões, índices e resultados de limpeza. O histórico de registros é opcional e limitado por bytes.
+- `python -m llm_pit_stop.guard_demo` compara leituras e entregas offline. A API `Breakpoint` continua atendendo ao fluxo de pausa manual.
+
+## 0.1.0
+
+- Primeira versão no PyPI com pausa manual, recuperação de resposta parcial e adaptadores de streaming.
