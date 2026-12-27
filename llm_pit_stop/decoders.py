@@ -10,7 +10,7 @@ from typing import Protocol
 @dataclass(frozen=True, slots=True)
 class Record:
     value: dict
-    raw: bytes
+    raw: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
