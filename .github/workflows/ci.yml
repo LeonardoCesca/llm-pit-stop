@@ -29,4 +29,5 @@ jobs:
       - run: python -m coverage report --show-missing
       - run: python -m coverage report --include="*/session.py" --fail-under=100
       - run: python -m examples.demo
+      - run: python -m llm_pit_stop.guard_demo
       - run: python -m build
