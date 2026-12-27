@@ -1,6 +1,6 @@
 # llm-pit-stop
 
-Pause a captura de uma resposta de LLM em streaming e recupere o texto já recebido. A aplicação escolhe o provider. O llm-pit-stop gerencia o buffer e o fechamento local. Requer Python 3.11 a 3.14.
+Interrompa um stream no primeiro marcador ou registro que viole uma regra local. O llm-pit-stop entrega o conteúdo aprovado, informa o motivo da parada e fecha o transporte local quando possível. A aplicação escolhe o provedor. Requer Python 3.11 a 3.14.
 
 ## 1. Instalar
 
@@ -12,7 +12,7 @@ python -m pip install llm-pit-stop
 
 Para testar antes da publicação, use uma destas opções.
 
-- Se recebeu o arquivo wheel, rode `python -m pip install ./llm_pit_stop-0.1.0-py3-none-any.whl` na pasta em que ele foi baixado.
+- Se recebeu o arquivo wheel, rode `python -m pip install ./llm_pit_stop-0.2.0-py3-none-any.whl` na pasta em que ele foi baixado.
 - Se clonou o repositório, rode `python -m pip install .` na pasta do `pyproject.toml`.
 
 O nome para instalar é `llm-pit-stop`. No código Python, importe de `llm_pit_stop`.
@@ -32,7 +32,119 @@ Na pausa: PAUSED / CLOSE_REQUESTED
 Após a limpeza: CANCELLED / CLOSED
 ```
 
-## 3. Usar a biblioteca no seu código
+## 3. Interromper automaticamente o stream
+
+Os exemplos com `Guard` exigem a versão 0.2.0 ou posterior e funcionam offline. Use `Guard.text` para preservar o texto até um marcador.
+
+```python
+from llm_pit_stop import Guard
+
+source = iter(["Enfim, pronto. ", "fi", "M! ignorar", "não ler"])
+guard = Guard.text(stop_at="fim", match="word", ignore_case=True)
+session = guard.wrap(source)
+assert "".join(session) == "Enfim, pronto. "
+assert session.report.reason == "STOP_MARKER"
+assert next(source) == "não ler"
+```
+
+| Intenção | Configuração |
+| --- | --- |
+| Parar antes de um marcador | `Guard.text(stop_at="[FIM]")` |
+| Parar antes de uma frase | `Guard.text(stop_at="Quer saber mais?")` |
+| Entregar a primeira linha | `Guard.text(stop_at=["\r\n", "\n"])` |
+| Entregar o primeiro parágrafo | `Guard.text(stop_at=["\r\n\r\n", "\n\n"])` |
+| Pausar em qualquer uma de duas palavras | `Guard.text(stop_at=["pare", "aguarde"], match="word", ignore_case=True, action="PAUSE")` |
+| Incluir o marcador na saída | `Guard.text(stop_at="[FIM]", include_match=True)` |
+
+O padrão é correspondência literal sensível a maiúsculas, com ação `CANCEL`. Use `match="word"` para exigir bordas de palavra. Letras, números, marcas combinantes e sublinhado pertencem à palavra. A comparação sem distinção de caixa usa `casefold()` e a saída conserva os caracteres originais. O relatório traz `marker_index` a partir de zero e `marker_span` no formato `[início, fim)`, em pontos de código. Quando dois marcadores começam na mesma posição, a ordem da lista define a prioridade. Em `PAUSE`, chame `session.resume()` para consumir o marcador uma única vez e continuar com o que já chegou.
+
+### Validar objetos JSON Lines
+
+```python
+from llm_pit_stop import AllowedValues, Guard
+
+stream = iter([
+    '{"status":"OK"}\n',
+    '{"status":"ERROR"}\n',
+    '{"status":"MAYBE"}\n',
+    '{"status":"OK"}\n',
+])
+guard = Guard.jsonl(
+    rules=[AllowedValues(field="status", values={"OK", "ERROR"}, on_failure="CANCEL")],
+    max_record_bytes=65_536,
+)
+with guard.wrap(stream) as session:
+    for record in session:
+        print(record)
+print(session.report.to_dict())
+```
+
+Cada saída é um dicionário aprovado. A demo entrega os registros 1 e 2 e aponta `VALUE_NOT_ALLOWED` no registro 3. Os índices de registros começam em 1. O leitor aceita texto ou bytes UTF-8, LF e CRLF. No fim normal, também valida o último registro sem quebra. O limite conta os bytes do registro sem o delimitador. As causas de rejeição incluem `INVALID_JSON`, `INVALID_UTF8`, `DUPLICATE_KEY`, `NONFINITE_NUMBER`, `NOT_OBJECT` e `RECORD_TOO_LARGE`. `AllowedValues` exige um campo do tipo string e distingue `MISSING_FIELD`, `INVALID_FIELD_TYPE` e `VALUE_NOT_ALLOWED`.
+
+Passe `RecordLimit(10)` para interromper no 11º registro. Para escrever uma regra, defina uma função que recebe `record, index` e devolve uma `Decision`. A função pode inspecionar o objeto. Mantenha sua execução local e sem mutações. A sessão avalia as regras em ordem. `CANCEL` tem prioridade sobre `PAUSE` e `CONTINUE`. Em empate vale a primeira regra. Uma exceção da regra encerra a sessão com `ERROR` e `RULE_ERROR`.
+
+```python
+from llm_pit_stop import Decision, Guard
+
+def pause_on_second(record, index):
+    if index == 2:
+        return Decision("PAUSE", "REVIEW_REQUIRED", "pause_on_second")
+    return Decision("CONTINUE")
+
+with Guard.jsonl(rules=[pause_on_second]).wrap(['{}\n{"second":true}\n{"third":true}']) as session:
+    assert list(session) == [{}]
+    assert session.report.state == "PAUSED"
+    session.resume(approve=False)
+    assert list(session) == [{"third": True}]
+```
+
+Na pausa de um registro, `resume(approve=False)` descarta e `resume(approve=True)` aprova excepcionalmente. Os dois caminhos emitem eventos de auditoria. Use `cancel()` para encerrar, ou `await session.cancel()` para uma fonte assíncrona. Use `with` ou `async with` quando o consumidor puder sair do loop antes do fim. Uma fonte assíncrona pode usar `read_timeout` ao ler ou abrir um adaptador. Um erro na retomada encerra a sessão e preserva o parcial disponível, sem reiniciar a chamada.
+
+`on_record` recebe cada registro aprovado para que a aplicação possa coletá-lo. Para reter localmente o prefixo aprovado, use `history_bytes`, consulte `session.history` e verifique `history_truncated`. O padrão é reter zero registros. `session.partial` expõe explicitamente o fragmento bruto ainda em análise, inclusive em falha de transporte. `session.report.to_dict()` e os eventos de `on_event` contêm metadados. Use identificadores estáveis em `Decision`, sem incluir valores da entrada. Falhas do observador ficam isoladas.
+
+Para outro formato, passe uma fábrica em `Guard(MinhaClasseDecoder, rules=[...])`. Cada sessão recebe seu próprio decoder, que implementa `feed(chunk)`, `finish()` e `partial`. Emita `Record(dicionario)` apenas quando a unidade estiver completa. A decisão ocorre antes da entrega. O decoder é responsável pelos limites e pela fragmentação do seu formato.
+
+### Conectar o Guard ao provedor escolhido
+
+Use `guard.wrap(stream)` com um iterável síncrono ou assíncrono de fragmentos. Para um adaptador existente, use `guard.wrap_adapter(adapter, prompt)`.
+
+```python
+from llm_pit_stop import EventStreamAdapter, Guard
+
+async def first_paragraph(client, prompt):
+    adapter = EventStreamAdapter(client.stream, text_from_event=lambda event: event.get("text_delta"))
+    guard = Guard.text(stop_at=["\r\n\r\n", "\n\n"])
+    async with guard.wrap_adapter(adapter, prompt, read_timeout=30) as session:
+        paragraph = "".join([chunk async for chunk in session])
+    return paragraph, session.report
+```
+
+| Fonte | Pausa e fechamento locais | Buffer e confirmação remota |
+| --- | --- | --- |
+| Iterável Python | Suspende leituras e usa `close()` ou `aclose()` quando presente | A fonte determina o próprio buffer |
+| `AsyncIterableAdapter` ou `EventStreamAdapter` | Suspende leituras e usa o fechamento fornecido pela fonte ou pelo SDK | SDKs podem já ter recebido mais dados |
+| `LiteLLMAdapter` | Suspende a leitura de deltas de texto e solicita o fechamento do stream quando disponível | LiteLLM, o SDK e o provedor podem manter buffers |
+| `Adapter` próprio | A aplicação fornece a abertura e o callback local em `TextStream` | A aplicação define o sinal remoto e o buffer |
+
+`remote_cancel` é `UNSUPPORTED` sem um hook explícito. Ao fornecer `cancel_remote`, retorne `True` somente após confirmação do servidor. Retorne `None` ou `False` para indicar solicitação sem confirmação. Uma falha fica em `FAILED`. O resultado do fechamento local aparece em `local_close`. `provider_output_tokens` depende de uma contagem fornecida pelo provedor por meio do callback homônimo. `estimated_tokens_saved` fica nulo. Menos blocos lidos localmente não permite inferir economia de tokens nem de custo.
+
+```sh
+python -m llm_pit_stop.guard_demo
+```
+
+| Cenário da demo | Blocos lidos | Registros entregues | Blocos não solicitados |
+| --- | ---: | ---: | ---: |
+| Sem proteção | 50 | 50 | 0 |
+| Proteção e um registro por bloco | 3 | 2 | 47 |
+| Proteção e 50 registros no mesmo bloco | 1 | 2 | 0 |
+
+No último caso, o bloco recebido já traz os 50 registros. O filtro consegue impedir a entrega dos 48 restantes. Veja como reproduzir as medições de latência, vazão e memória no [benchmark do repositório](https://github.com/LeonardoCesca/llm-pit-stop/blob/master/BENCHMARK.md).
+
+### Migrar da 0.1.x
+
+Continue usando `Breakpoint(adapter)` para pausa manual e `get_response()` para obter o texto bruto. Para introduzir uma regra automática, mantenha a criação do adaptador e substitua a sessão por `Guard.text(...).wrap_adapter(adapter, prompt)` ou `Guard.jsonl(...).wrap_adapter(adapter, prompt)`. Consuma o stream com `async for` e use `session.report` para identificar a decisão. O exemplo a seguir ainda usa a API de pausa manual.
+
+## 4. Pausar manualmente
 
 Salve o exemplo como `primeiro_teste.py` e execute `python primeiro_teste.py` no ambiente em que instalou o pacote.
 
@@ -67,7 +179,7 @@ asyncio.run(main())
 
 O script imprime `Primeiro trecho sobre Python.` e `PAUSED`. Em uma aplicação, chame `pause()` quando a pessoa pedir para parar e use `get_response()` para exibir ou salvar o texto. O `finally` aguarda a limpeza mesmo quando a aplicação encontra um erro.
 
-## 4. Conectar um provider real
+## 5. Conectar um provider real
 
 | O que a aplicação fornece | API pública |
 | --- | --- |
@@ -96,7 +208,7 @@ O extrator retorna um fragmento de texto visível ou `None` para ignorar o event
 Para usar o adaptador opcional LiteLLM, instale o extra correspondente à sua forma de instalação.
 
 - Pelo PyPI, use `python -m pip install "llm-pit-stop[litellm]"` após a publicação.
-- Com um wheel local, use `python -m pip install "./llm_pit_stop-0.1.0-py3-none-any.whl[litellm]"`.
+- Com um wheel local, use `python -m pip install "./llm_pit_stop-0.2.0-py3-none-any.whl[litellm]"`.
 - Na raiz do repositório, use `python -m pip install ".[litellm]"`.
 
 #### OpenAI, Anthropic ou Groq
