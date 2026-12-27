@@ -37,6 +37,7 @@ def test_marker_at_every_cut(options, text, prefix, marker):
         for unit in chain(stream, decoder.finish()):
             if isinstance(unit, Marker):
                 assert unit == marker
+                emitted.append(unit.prefix)
                 break
             emitted.append(unit)
         else:
