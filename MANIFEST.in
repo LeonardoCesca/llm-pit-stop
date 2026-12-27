@@ -1,4 +1,7 @@
 include teste_manual.py
+include CHANGELOG.md
+include BENCHMARK.md
+include examples/benchmark_guard.py
 include examples/demo.py
 include examples/groq_usage.py
 include examples/token_reports.py
