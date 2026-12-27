@@ -3,7 +3,7 @@
 import json
 import math
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 
@@ -23,6 +23,7 @@ class Marker:
     index: int
     start: int
     end: int
+    prefix: str = field(default="", repr=False, compare=False)
 
 
 Unit = str | Record | Invalid | Marker
