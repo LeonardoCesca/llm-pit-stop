@@ -123,11 +123,13 @@ class _AdapterSource:
             self._iterator = aiter(stream.chunks)
         return await anext(self._iterator)
 
-    async def aclose(self) -> None:
+    async def aclose(self) -> bool:
         if self._stream is not None:
             close = self._stream.close or getattr(self._iterator, "aclose", None)
             if close is not None:
                 await close()
+                return True
+        return False
 
 
 class _Session:
@@ -207,9 +209,9 @@ class GuardSession(_Session):
                     self._engine.error("TRANSPORT_ERROR", keep_partial=True)
                 else:
                     self._engine.feed(chunk)
+            if self._engine.terminal:
+                self._cleanup()
             if output is _STOP:
-                if self._engine.terminal:
-                    self._cleanup()
                 raise StopIteration
             return output
 
@@ -259,6 +261,7 @@ class AsyncGuardSession(_Session):
     def __init__(self, engine, source, remote, usage, read_timeout, cleanup_timeout):
         super().__init__(engine, remote, usage)
         self._iterator = aiter(source)
+        self._adapter_source = isinstance(source, _AdapterSource)
         self._close = getattr(self._iterator, "aclose", None) or getattr(source, "aclose", None)
         self._read_timeout = read_timeout
         self._cleanup_timeout = cleanup_timeout
@@ -282,9 +285,9 @@ class AsyncGuardSession(_Session):
                         self._engine.error("TRANSPORT_ERROR", keep_partial=True)
                     else:
                         self._engine.feed(chunk)
+                if self._engine.terminal:
+                    await self._cleanup()
                 if output is _STOP:
-                    if self._engine.terminal:
-                        await self._cleanup()
                     raise StopAsyncIteration
                 return output
             except asyncio.CancelledError:
@@ -307,14 +310,17 @@ class AsyncGuardSession(_Session):
                 self._remote_result(result)
             except (Exception, asyncio.CancelledError):
                 self._engine.remote = RemoteCancel.FAILED
+        available = self._close is not None
         try:
             if self._close is not None:
                 async with asyncio.timeout(self._cleanup_timeout):
-                    await self._close()
+                    result = await self._close()
+                if self._adapter_source:
+                    available = result
         except (Exception, asyncio.CancelledError):
             self._engine.local_close = "FAILED"
         else:
-            self._engine.local_close = "CLOSED" if self._close is not None else "UNSUPPORTED"
+            self._engine.local_close = "CLOSED" if available else "UNSUPPORTED"
         finally:
             self._iterator = self._close = None
             self._complete_cleanup()
