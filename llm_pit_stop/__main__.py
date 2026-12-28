@@ -55,7 +55,11 @@ def cli(argv: list[str] | None = None) -> int:
     mode.add_argument("--live", action="store_true", help="Run one real synthetic Jev check.")
     semantic.add_argument("--budget", type=int, help="Explicitly allow one paid Jev call with --live.")
     semantic.add_argument("--model", help="Pinned TypeSafe model identifier for --live.")
+    from . import benchmark
+    benchmark.configure(commands)
     options = parser.parse_args(args)
+    if options.command == "benchmark":
+        return benchmark.run(options)
     if options.auto and (options.budget is not None or options.model is not None):
         parser.error("live options require --live")
     return asyncio.run(run_demo(live=options.live, budget=options.budget, model=options.model))
