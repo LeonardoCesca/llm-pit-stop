@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Add `Guard.semantic` for async line and JSON Lines evaluation with a caller-owned decision engine.
+- Add shadow and enforce modes, explicit pause resolution, and separate evaluator usage and coverage reports.
+- Support TypeSafe AI Jev through an optional HTTP client, with bounded requests, privacy hooks and a one-call smoke command.
+- Add an offline semantic demonstration and a bilingual synthetic evaluation corpus.
+- Translate the primary documentation and demonstration output to English.
+
 ## 0.2.0
 
 - `Guard.text` interrompe streams por marcadores literais ou palavras Unicode e preserva o texto aprovado.
