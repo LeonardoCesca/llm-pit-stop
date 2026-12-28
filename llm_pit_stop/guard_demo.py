@@ -46,9 +46,9 @@ def main() -> None:
         )
     ):
         raise RuntimeError("Unexpected delivery or upstream reads")
-    print("Sem proteção     50 blocos lidos, 50 registros entregues, 0 blocos não solicitados.")
-    print("Com proteção      3 blocos lidos,  2 registros entregues, 47 blocos não solicitados.")
-    print("Bloco agrupado    1 bloco lido com 50 registros, 2 entregues, 0 blocos não solicitados.")
+    print("Without a guard  50 blocks read, 50 records delivered, 0 blocks left unread.")
+    print("With a guard      3 blocks read,  2 records delivered, 47 blocks left unread.")
+    print("Grouped input    1 block read containing 50 records, 2 delivered, 0 blocks left unread.")
     print(json.dumps(session.report.to_dict(), ensure_ascii=False))
 
 
