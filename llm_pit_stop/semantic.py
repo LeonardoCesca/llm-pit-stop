@@ -361,7 +361,7 @@ class _SemanticEngine(_Engine):
                 context, passage = transformed
                 _text_fits("redacted context", context, settings.max_context_bytes)
                 _text_fits("redacted passage", passage, settings.max_unit_bytes)
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 return AssessmentFailure.REDACTION_ERROR
         checkpoint = Checkpoint(self._eligible, passage, context, settings.question)
         self._attempts += 1
@@ -383,10 +383,10 @@ class _SemanticEngine(_Engine):
             self._evaluator_ms += (perf_counter() - start) * 1000
         if task is not None and task.cancelling() > cancellations:
             raise asyncio.CancelledError
-        if timeout.expired() or loop.time() >= deadline:
-            return AssessmentFailure.TIMEOUT
         if result is AssessmentFailure.AUTH_ERROR:
             self._auth_failed = True
+        if timeout.expired() or loop.time() >= deadline:
+            return AssessmentFailure.TIMEOUT
         return result if isinstance(result, (Assessment, AssessmentFailure)) else AssessmentFailure.INVALID_RESPONSE
 
     def _decision_event(
