@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-pit-stop"
-version = "0.2.0"
-description = "Stop streamed LLM responses with local rules and recover approved text or records"
+version = "0.3.0"
+description = "Pause or stop LLM streams with local rules or optional semantic evaluation"
 readme = {file = "README.md", content-type = "text/markdown"}
 requires-python = ">=3.11,<3.15"
 keywords = ["llm", "streaming", "asyncio", "partial-response", "adapters"]
@@ -22,6 +22,7 @@ classifiers = [
 
 [project.optional-dependencies]
 groq = ["groq>=0.31,<2", "python-dotenv>=1,<2", "tiktoken>=0.11,<1"]
+jev = ["httpx>=0.28.1,<1"]
 litellm = ["litellm>=1.80,<2"]
 test = ["pytest>=8,<10", "coverage>=7.7,<8", "build>=1.2,<2", "python-dotenv>=1,<2"]
 

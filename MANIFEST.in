@@ -1,7 +1,11 @@
 include teste_manual.py
 include CHANGELOG.md
 include BENCHMARK.md
+include SEMANTIC_EVALUATION.md
+include TUTORIAL.md
 include examples/benchmark_guard.py
+include examples/evaluate_semantic.py
+include examples/semantic_corpus.json
 include examples/demo.py
 include examples/groq_usage.py
 include examples/token_reports.py

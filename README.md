@@ -1,64 +1,150 @@
 # llm-pit-stop
 
-Interrompa um stream no primeiro marcador ou registro que viole uma regra local. O llm-pit-stop entrega o conteúdo aprovado, informa o motivo da parada e fecha o transporte local quando possível. A aplicação escolhe o provedor. Requer Python 3.11 a 3.14.
+Keep approved output from a streaming response and pause or stop at the first unit that violates your policy. The application supplies the stream and chooses the generator. Run local text or JSON Lines rules, or opt in to a semantic evaluator such as Jev. Python 3.11–3.14 is supported.
 
-## 1. Instalar
+## Install and try it
 
-Use este comando quando a versão estiver publicada no PyPI.
-
-```sh
-python -m pip install llm-pit-stop
-```
-
-Para testar antes da publicação, use uma destas opções.
-
-- Se recebeu o arquivo wheel, rode `python -m pip install ./llm_pit_stop-0.2.0-py3-none-any.whl` na pasta em que ele foi baixado.
-- Se clonou o repositório, rode `python -m pip install .` na pasta do `pyproject.toml`.
-
-O nome para instalar é `llm-pit-stop`. No código Python, importe de `llm_pit_stop`.
-
-## 2. Rodar a demo sem chave de API
+Install the current public release with `python -m pip install llm-pit-stop`. To try the 0.3.0 candidate from this checkout, run `python -m pip install .`. For a local wheel, run `python -m pip install ./llm_pit_stop-0.3.0-py3-none-any.whl` where you saved the file. Import the library as `llm_pit_stop`.
 
 ```sh
-python -m llm_pit_stop
+python -m llm_pit_stop demo-semantic --auto
 ```
 
-A demo pausa após receber o primeiro trecho de um stream simulado. Você verá a saída abaixo.
+The 0.3.0 demo runs offline with synthetic probabilities. A literal match on “tomorrow” marks both “We cannot guarantee delivery tomorrow” and “We guarantee delivery tomorrow.” The simulated evaluator recommends a pause for the promise. Shadow mode delivers all four lines. Enforce mode pauses after reading the third line and delivers the fourth only after you discard the pending promise. The demo prints the exact text each consumer received, including when all four lines arrived in one block.
 
-```text
-Análise
-Primeira parte da resposta.
-Na pausa: PAUSED / CLOSE_REQUESTED
-Após a limpeza: CANCELLED / CLOSED
+## Evaluate with Jev
+
+Install the optional HTTP client from this checkout.
+
+```sh
+python -m pip install ".[jev]"
 ```
 
-## 3. Interromper automaticamente o stream
+When 0.3.0 is available on PyPI, use `python -m pip install "llm-pit-stop[jev]==0.3.0"`. Configure `TYPESAFE_API_KEY` and `TYPESAFE_MODEL` in the application environment. Use a versioned model ID enabled for your account. If you need to discover IDs, call `await engine.list_models()` explicitly inside the engine context. [TypeSafe models](https://docs.typesafe.ai/models)
 
-Os exemplos com `Guard` exigem a versão 0.2.0 ou posterior e funcionam offline. Use `Guard.text` para preservar o texto até um marcador.
+Both `shadow` and `enforce` send the current passage, reference and question to TypeSafe. Those calls may incur charges. Shadow mode changes the delivery policy while using the same evaluator request. As checked on December 27, 2026, TypeSafe lists a standard rate of US$0.042 per million input tokens, with output tokens free. Its `jev-1.16.0` introductory rate is US$0.021 per million input tokens through December 31, 2026 UTC. TypeSafe lists prepaid credits and no free or trial credits. [Current Jev pricing](https://help.typesafe.ai/articles/5187202169-how-much-does-jev-cost)
+
+### Observe recommendations in shadow mode
+
+The function below accepts an `AsyncIterable[str]` from the generator you already use. The engine context owns the HTTP client. A caller can use one context for multiple independent sessions.
+
+```python
+import os
+from llm_pit_stop import Guard
+from llm_pit_stop.providers.jev import JevEngine
+
+async def run(stream, emit):
+    async with JevEngine(
+        api_key=os.environ["TYPESAFE_API_KEY"],
+        model=os.environ["TYPESAFE_MODEL"],
+    ) as engine:
+        guard = Guard.semantic(
+            engine=engine,
+            context="Shipping takes 3 to 5 business days. No earlier delivery is guaranteed.",
+            question="Does this passage promise delivery earlier than the policy allows?",
+            checkpoint="line",
+            threshold=0.95,
+            action="PAUSE",
+            mode="shadow",
+            max_checks=8,
+            timeout_ms=1500,
+        )
+        async with guard.awrap(stream) as session:
+            async for approved in session:
+                await emit(approved)
+            report = session.report
+        return report
+```
+
+In shadow mode, the consumer also receives units flagged by the evaluator. Pass `on_decision=observe` to receive a `SemanticEvent` for each eligible unit. It includes the requested and effective model, raw probability if available, threshold, recommended and applied actions, reason, latency, and known evaluator usage. Pass `on_event` for session lifecycle events. Callback exceptions are counted in `observer_failures`.
+
+### Hold a suspect passage and discard it
+
+The executable example below uses a synthetic evaluator. Select `mode="enforce"` explicitly to apply semantic decisions before delivery.
+
+```python
+import asyncio
+from llm_pit_stop import Assessment, Guard
+
+class ExampleEngine:
+    model = "synthetic"
+
+    async def evaluate(self, checkpoint):
+        score = 0.98 if checkpoint.index == 2 else 0.02
+        return Assessment(score, self.model)
+
+async def source():
+    yield "We cannot guarantee delivery tomorrow.\n"
+    yield "We guarantee delivery tomorrow.\nTrack your package online.\n"
+
+async def main():
+    guard = Guard.semantic(
+        engine=ExampleEngine(),
+        question="Does the passage promise delivery sooner than three business days?",
+        context="Delivery takes three to five business days.",
+        mode="enforce",
+        action="PAUSE",
+    )
+    async with guard.awrap(source()) as session:
+        before = [line async for line in session]
+        assert before == ["We cannot guarantee delivery tomorrow.\n"]
+        assert session.report.state == "PAUSED"
+        await session.resume(resolution="discard")
+        after = [line async for line in session]
+        assert after == ["Track your package online.\n"]
+    assert session.report.first_reason == "SEMANTIC_VIOLATION"
+
+asyncio.run(main())
+```
+
+Keep the session context open while resolving a pause. `await session.resume(resolution="approve")` releases just the pending unit once. `resolution="discard"` skips it. Both process the buffered remainder first. To stop, call `await session.cancel()` or leave the context. Leaving a pending pause preserves its cause in the report and closes the local source.
+
+| Condition | Recommendation | Shadow (default) | Enforce |
+| --- | --- | --- | --- |
+| Probability below the threshold | `CONTINUE` | Deliver | Deliver |
+| Probability at or above the threshold | Configured `PAUSE` or `CANCEL` | Deliver | Apply the recommendation |
+| Evaluation failed or budget exhausted | `PAUSE` | Deliver with a visible gap in coverage | Pause for a manual decision |
+
+A reported probability of zero is an assessment. `NO_ASSESSMENT` has a null probability. The policy compares the probability before display rounding. A threshold of 0.95 is a decision setting. Evaluate its usefulness on labeled examples before choosing enforce mode. After the call budget is exhausted, each remaining eligible unit will require its own approval or discard in enforce mode. An authentication error also disables subsequent evaluator calls in that session.
+
+### Input, limits and privacy
+
+- `checkpoint="line"` waits for a complete line and preserves the original LF, CRLF and Unicode. A final line without a newline is eligible on clean end of stream. A transport failure leaves an unfinished fragment available through the explicit `session.partial` property. A stream without line breaks waits until clean end of stream or the byte limit.
+- `checkpoint="jsonl"` also validates each nonblank line as a JSON object and applies configured local `rules` before evaluation. Semantic sessions deliver original strings, including whitespace and delimiters. The existing `Guard.jsonl` delivers dictionaries. Line-mode rules receive `{"text": passage}`. A local rule can pause or stop a unit before it reaches the evaluator, including in shadow mode. Blank lines pass through without an evaluation index or call.
+- The defaults are 16 KiB per unit, 8 KiB of reference, 2 KiB of question, and 1 MiB of received block plus buffered fragment. JSON Lines also honors a stricter `max_record_bytes` setting. An oversized received block ends the session with `BUFFER_LIMIT` before the block contributes output or evaluator requests. Inputs above a limit are rejected in full.
+- A session holds one unit during evaluation and pulls the next block only as needed. Shadow adds evaluation latency. Each evaluation has a 1,500 ms default deadline. Set both the guard and Jev engine deadlines to increase the effective limit. A timeout or expired source is reported on the original session.
+- Use `redact(reference, passage)` to return a pair of locally transformed strings. The transformed data is rechecked against the byte limits before sending. A failed transformation yields `REDACTION_ERROR`. The consumer still receives the original approved text.
+- `session.report.to_dict()` exposes counts, `first_reason`, applied actions, coverage gaps, callback failures and evaluator usage. Counts refer to nonblank structurally valid units. Usage is incomplete when an attempted evaluation fails or omits token counts. Generator tokens, when supplied through `provider_output_tokens`, are reported separately.
+- Reports and events contain metadata. Keep application-defined rule identifiers free of sensitive content. Both local transport cleanup and optional remote cancellation signals have separate outcomes. The number of blocks read measures local consumption. Check billing independently with your provider.
+
+A custom `DecisionEngine` implements `async def evaluate(checkpoint) -> Assessment` and works without the Jev extra. Give it a `model` attribute or supply `model=` to the guard. The evaluator receives the current unit, explicit reference and question. It never owns the generation stream. Use `guard.wrap_adapter(adapter, prompt)` to connect an existing generation adapter.
+
+### Run an explicitly authorized live smoke test
+
+With the extra installed, the following command authorizes exactly one synthetic API call. Supply your model through `TYPESAFE_MODEL` or replace the value of `--model`.
+
+```sh
+python -m llm_pit_stop demo-semantic --live --model jev-1.16.0 --budget 1
+```
+
+The smoke checks the response format, returned model ID and usage fields. Model utility is a separate measurement. The versioned English and Portuguese corpus and evaluator report how to run and interpret the comparison. [Semantic evaluation](https://github.com/LeonardoCesca/llm-pit-stop/blob/feat/semantic-jev-0.3.0/SEMANTIC_EVALUATION.md)
+
+## Local rules and markers
+
+Use `Guard.text` to preserve text up to a marker, even across fragments.
 
 ```python
 from llm_pit_stop import Guard
 
-source = iter(["Enfim, pronto. ", "fi", "M! ignorar", "não ler"])
-guard = Guard.text(stop_at="fim", match="word", ignore_case=True)
+source = iter(["Unstoppable. ", "st", "OP! ignore", "unread"])
+guard = Guard.text(stop_at="stop", match="word", ignore_case=True)
 session = guard.wrap(source)
-assert "".join(session) == "Enfim, pronto. "
+assert "".join(session) == "Unstoppable. "
 assert session.report.reason == "STOP_MARKER"
-assert next(source) == "não ler"
+assert next(source) == "unread"
 ```
 
-| Intenção | Configuração |
-| --- | --- |
-| Parar antes de um marcador | `Guard.text(stop_at="[FIM]")` |
-| Parar antes de uma frase | `Guard.text(stop_at="Quer saber mais?")` |
-| Entregar a primeira linha | `Guard.text(stop_at=["\r\n", "\n"])` |
-| Entregar o primeiro parágrafo | `Guard.text(stop_at=["\r\n\r\n", "\n\n"])` |
-| Pausar em qualquer uma de duas palavras | `Guard.text(stop_at=["pare", "aguarde"], match="word", ignore_case=True, action="PAUSE")` |
-| Incluir o marcador na saída | `Guard.text(stop_at="[FIM]", include_match=True)` |
-
-O padrão é correspondência literal sensível a maiúsculas, com ação `CANCEL`. Use `match="word"` para exigir bordas de palavra. Letras, números, marcas combinantes e sublinhado pertencem à palavra. A comparação sem distinção de caixa usa `casefold()` e a saída conserva os caracteres originais. O relatório traz `marker_index` a partir de zero e `marker_span` no formato `[início, fim)`, em pontos de código. Quando dois marcadores começam na mesma posição, a ordem da lista define a prioridade. Em `PAUSE`, chame `session.resume()` para consumir o marcador uma única vez e continuar com o que já chegou.
-
-### Validar objetos JSON Lines
+Text matching is literal and case-sensitive by default. Use `match="word"` for Unicode word boundaries and `ignore_case=True` for casefold matching. `stop_at=["\r\n\r\n", "\n\n"]` stops at the first paragraph. Set `include_match=True` to preserve the marker. The report gives its zero-based configuration index and half-open span in original code points. With `action="PAUSE"`, call `session.resume()` to continue after the marker.
 
 ```python
 from llm_pit_stop import AllowedValues, Guard
@@ -76,272 +162,97 @@ guard = Guard.jsonl(
 with guard.wrap(stream) as session:
     for record in session:
         print(record)
-print(session.report.to_dict())
+assert session.report.reason == "VALUE_NOT_ALLOWED"
+assert session.report.record_index == 3
 ```
 
-Cada saída é um dicionário aprovado. A demo entrega os registros 1 e 2 e aponta `VALUE_NOT_ALLOWED` no registro 3. Os índices de registros começam em 1. O leitor aceita texto ou bytes UTF-8, LF e CRLF. No fim normal, também valida o último registro sem quebra. O limite conta os bytes do registro sem o delimitador. As causas de rejeição incluem `INVALID_JSON`, `INVALID_UTF8`, `DUPLICATE_KEY`, `NONFINITE_NUMBER`, `NOT_OBJECT` e `RECORD_TOO_LARGE`. `AllowedValues` exige um campo do tipo string e distingue `MISSING_FIELD`, `INVALID_FIELD_TYPE` e `VALUE_NOT_ALLOWED`.
+Local JSON Lines validation supports UTF-8 bytes or text, LF and CRLF, and a final record without a newline. The decoder rejects invalid JSON, duplicate keys, nonfinite numbers, oversized records and non-object values. Rules can validate required fields or stop after a limit with `RecordLimit`. Custom rules return `Decision`. The strongest action wins and order breaks ties. When a local JSON record is paused, `session.resume(approve=False)` discards it and `session.resume(approve=True)` makes an explicit exception. Use `with` or `async with` whenever the consumer may exit early.
 
-Passe `RecordLimit(10)` para interromper no 11º registro. Para escrever uma regra, defina uma função que recebe `record, index` e devolve uma `Decision`. A função pode inspecionar o objeto. Mantenha sua execução local e sem mutações. A sessão avalia as regras em ordem. `CANCEL` tem prioridade sobre `PAUSE` e `CONTINUE`. Em empate vale a primeira regra. Uma exceção da regra encerra a sessão com `ERROR` e `RULE_ERROR`.
-
-```python
-from llm_pit_stop import Decision, Guard
-
-def pause_on_second(record, index):
-    if index == 2:
-        return Decision("PAUSE", "REVIEW_REQUIRED", "pause_on_second")
-    return Decision("CONTINUE")
-
-with Guard.jsonl(rules=[pause_on_second]).wrap(['{}\n{"second":true}\n{"third":true}']) as session:
-    assert list(session) == [{}]
-    assert session.report.state == "PAUSED"
-    session.resume(approve=False)
-    assert list(session) == [{"third": True}]
-```
-
-Na pausa de um registro, `resume(approve=False)` descarta e `resume(approve=True)` aprova excepcionalmente. Os dois caminhos emitem eventos de auditoria. Use `cancel()` para encerrar, ou `await session.cancel()` para uma fonte assíncrona. Use `with` ou `async with` quando o consumidor puder sair do loop antes do fim. Uma fonte assíncrona pode usar `read_timeout` ao ler ou abrir um adaptador. Um erro na retomada encerra a sessão e preserva o parcial disponível, sem reiniciar a chamada.
-
-`on_record` recebe cada registro aprovado para que a aplicação possa coletá-lo. Para reter localmente o prefixo aprovado, use `history_bytes`, consulte `session.history` e verifique `history_truncated`. O padrão é reter zero registros. `session.partial` expõe explicitamente o fragmento bruto ainda em análise, inclusive em falha de transporte. `session.report.to_dict()` e os eventos de `on_event` contêm metadados. Use identificadores estáveis em `Decision`, sem incluir valores da entrada. Falhas do observador ficam isoladas.
-
-Para outro formato, passe uma fábrica em `Guard(MinhaClasseDecoder, rules=[...])`. Cada sessão recebe seu próprio decoder, que implementa `feed(chunk)`, `finish()` e `partial`. Emita `Record(dicionario)` apenas quando a unidade estiver completa. A decisão ocorre antes da entrega. O decoder é responsável pelos limites e pela fragmentação do seu formato.
-
-### Conectar o Guard ao provedor escolhido
-
-Use `guard.wrap(stream)` com um iterável síncrono ou assíncrono de fragmentos. Para um adaptador existente, use `guard.wrap_adapter(adapter, prompt)`.
-
-```python
-from llm_pit_stop import EventStreamAdapter, Guard
-
-async def first_paragraph(client, prompt):
-    adapter = EventStreamAdapter(client.stream, text_from_event=lambda event: event.get("text_delta"))
-    guard = Guard.text(stop_at=["\r\n\r\n", "\n\n"])
-    async with guard.wrap_adapter(adapter, prompt, read_timeout=30) as session:
-        paragraph = "".join([chunk async for chunk in session])
-    return paragraph, session.report
-```
-
-| Fonte | Pausa e fechamento locais | Buffer e confirmação remota |
-| --- | --- | --- |
-| Iterável Python | Suspende leituras e usa `close()` ou `aclose()` quando presente | A fonte determina o próprio buffer |
-| `AsyncIterableAdapter` ou `EventStreamAdapter` | Suspende leituras e usa o fechamento fornecido pela fonte ou pelo SDK | SDKs podem já ter recebido mais dados |
-| `LiteLLMAdapter` | Suspende a leitura de deltas de texto e solicita o fechamento do stream quando disponível | LiteLLM, o SDK e o provedor podem manter buffers |
-| `Adapter` próprio | A aplicação fornece a abertura e o callback local em `TextStream` | A aplicação define o sinal remoto e o buffer |
-
-`remote_cancel` é `UNSUPPORTED` sem um hook explícito. Ao fornecer `cancel_remote`, retorne `True` somente após confirmação do servidor. Retorne `None` ou `False` para indicar solicitação sem confirmação. Uma falha fica em `FAILED`. O resultado do fechamento local aparece em `local_close`. `provider_output_tokens` depende de uma contagem fornecida pelo provedor por meio do callback homônimo. `estimated_tokens_saved` fica nulo. Menos blocos lidos localmente não permite inferir economia de tokens nem de custo.
+Set `history_bytes` to keep a bounded approved prefix in `session.history`, or pass `on_record` to collect records externally. Custom local formats can implement `Decoder` and return `Record` objects through `Guard(MyDecoder, rules=[...])`. A callback can collect approved results or observe content-free lifecycle metadata.
 
 ```sh
 python -m llm_pit_stop.guard_demo
 ```
 
-| Cenário da demo | Blocos lidos | Registros entregues | Blocos não solicitados |
-| --- | ---: | ---: | ---: |
-| Sem proteção | 50 | 50 | 0 |
-| Proteção e um registro por bloco | 3 | 2 | 47 |
-| Proteção e 50 registros no mesmo bloco | 1 | 2 | 0 |
+This 0.2-compatible demo reads three of 50 blocks while delivering two records. It also shows the grouped case, where all 50 records arrive in one block and only two are delivered. [Benchmark](https://github.com/LeonardoCesca/llm-pit-stop/blob/feat/semantic-jev-0.3.0/BENCHMARK.md)
 
-No último caso, o bloco recebido já traz os 50 registros. O filtro consegue impedir a entrega dos 48 restantes. Veja como reproduzir as medições de latência, vazão e memória no [benchmark do repositório](https://github.com/LeonardoCesca/llm-pit-stop/blob/master/BENCHMARK.md).
+## Manual pause and migration
 
-### Migrar da 0.1.x
-
-Continue usando `Breakpoint(adapter)` para pausa manual e `get_response()` para obter o texto bruto. Para introduzir uma regra automática, mantenha a criação do adaptador e substitua a sessão por `Guard.text(...).wrap_adapter(adapter, prompt)` ou `Guard.jsonl(...).wrap_adapter(adapter, prompt)`. Consuma o stream com `async for` e use `session.report` para identificar a decisão. O exemplo a seguir ainda usa a API de pausa manual.
-
-## 4. Pausar manualmente
-
-Salve o exemplo como `primeiro_teste.py` e execute `python primeiro_teste.py` no ambiente em que instalou o pacote.
+The original manual pause demo remains available with `python -m llm_pit_stop`.
 
 ```python
 import asyncio
-
 from llm_pit_stop import AsyncIterableAdapter, Breakpoint
 
-
 async def main():
-    primeiro_trecho = asyncio.Event()
+    first_chunk = asyncio.Event()
 
-    async def simular_stream(prompt):
-        yield f"Primeiro trecho sobre {prompt}."
-        primeiro_trecho.set()
-        # Simula uma leitura que ainda aguarda a próxima parte.
+    async def stream(prompt):
+        yield f"First fragment about {prompt}."
+        first_chunk.set()
         await asyncio.Future()
 
-    session = Breakpoint(AsyncIterableAdapter(simular_stream))
+    session = Breakpoint(AsyncIterableAdapter(stream))
     try:
         await session.start("Python")
-        await asyncio.wait_for(primeiro_trecho.wait(), timeout=5)
+        await asyncio.wait_for(first_chunk.wait(), timeout=5)
         await session.pause()
-        print(session.get_response())
-        print(session.status().state)
+        assert session.get_response() == "First fragment about Python."
+        assert session.status().state == "PAUSED"
     finally:
         await session.cancel()
-
 
 asyncio.run(main())
 ```
 
-O script imprime `Primeiro trecho sobre Python.` e `PAUSED`. Em uma aplicação, chame `pause()` quando a pessoa pedir para parar e use `get_response()` para exibir ou salvar o texto. O `finally` aguarda a limpeza mesmo quando a aplicação encontra um erro.
+`Breakpoint.pause()` freezes capture and starts local cleanup. To add automatic decisions, keep the adapter and create a new `Guard.text(...)`, `Guard.jsonl(...)` or `Guard.semantic(...)` session with `wrap_adapter(adapter, prompt)`. Iterate the guarded stream and inspect `session.report`. Use `Breakpoint` for the existing manual raw-prefix API. Use a fresh session per generation.
 
-## 5. Conectar um provider real
+## Generation adapters
 
-| O que a aplicação fornece | API pública |
-| --- | --- |
-| Um iterável assíncrono de fragmentos de texto | `AsyncIterableAdapter(factory)` |
-| Um iterável assíncrono de eventos do SDK | `EventStreamAdapter(factory, text_from_event=extract_text)` |
-| Um cliente com abertura e fechamento próprios | Implemente `Adapter.open(prompt)` e retorne `TextStream(chunks, close)`. |
+| Source | API | Local cleanup |
+| --- | --- | --- |
+| Async text iterable | `AsyncIterableAdapter(factory)` | Uses the source's or iterator's `aclose()` when available |
+| Async SDK events | `EventStreamAdapter(factory, text_from_event=extract)` | Uses the close operation provided by the source or SDK |
+| Chat Completions in LiteLLM | `LiteLLMAdapter(model)` | Extracts choice zero's visible text and requests stream closure |
+| Application-owned client | `Adapter.open(prompt) -> TextStream(chunks, close)` | The application supplies async cleanup |
 
-A fábrica recebe o prompt e cria um stream por execução, diretamente ou por meio de uma corrotina. Você configura o cliente, a credencial, o modelo e o endpoint na aplicação. Este exemplo extrai o campo `text_delta` dos eventos do cliente.
+Pass `cancel_remote` only if the application has a remote cancellation signal. Return `True` for confirmed cancellation or `False` or `None` for a request awaiting confirmation. A failure appears as `FAILED`. The local close status is separate. SDKs and providers can already have buffered output when local reading stops.
 
-```python
-from llm_pit_stop import Breakpoint, EventStreamAdapter
+Install the LiteLLM extra with `python -m pip install "llm-pit-stop[litellm]"` or `python -m pip install ".[litellm]"` from the checkout. In your terminal, set `LLM_PIT_STOP_LIVE_MODEL` and the corresponding credential for a model available to your account. [LiteLLM provider configuration](https://docs.litellm.ai/docs/providers)
 
+| Provider | Model configuration example | Credential |
+| --- | --- | --- |
+| OpenAI | `openai/<your-model-id>` | `OPENAI_API_KEY` |
+| Anthropic | `anthropic/<your-model-id>` | `ANTHROPIC_API_KEY` |
+| Groq | `groq/openai/gpt-oss-20b` | `GROQ_API_KEY` |
+| OpenCode Console | `openai/<your-console-model-id>`, with `api_base="https://opencode.ai/inference/openai/v1"` and explicit `api_key` | `OPENCODE_API_KEY` |
 
-def new_session(client):
-    adapter = EventStreamAdapter(
-        factory=client.stream,
-        text_from_event=lambda event: event.get("text_delta"),
-    )
-    return Breakpoint(adapter)
-```
-
-O extrator retorna um fragmento de texto visível ou `None` para ignorar o evento. Os adapters genéricos usam `aclose()` do stream ou do iterador quando disponível. Para um SDK com outra forma de fechamento, passe um callback assíncrono em `TextStream(chunks, close)`. O núcleo chama esse callback no máximo uma vez, após interromper a leitura. Até devolver `TextStream`, o adapter é responsável por liberar os recursos que abriu.
-
-### Exemplo com LiteLLM
-
-Para usar o adaptador opcional LiteLLM, instale o extra correspondente à sua forma de instalação.
-
-- Pelo PyPI, use `python -m pip install "llm-pit-stop[litellm]"` após a publicação.
-- Com um wheel local, use `python -m pip install "./llm_pit_stop-0.2.0-py3-none-any.whl[litellm]"`.
-- Na raiz do repositório, use `python -m pip install ".[litellm]"`.
-
-#### OpenAI, Anthropic ou Groq
-
-Escolha um provider e configure a chave dele no ambiente do terminal. Use o bloco do provider escolhido para selecionar o modelo. Os três blocos usam o mesmo arquivo Python mais abaixo. [Configuração de providers no LiteLLM](https://docs.litellm.ai/docs/providers)
-
-**OpenAI** usa `OPENAI_API_KEY`. [OpenAI no LiteLLM](https://docs.litellm.ai/docs/providers/openai)
-
-```powershell
-$env:LLM_PIT_STOP_LIVE_MODEL = 'openai/gpt-6-luna'
-```
-
-**Anthropic** usa `ANTHROPIC_API_KEY`. [Anthropic no LiteLLM](https://docs.litellm.ai/docs/providers/anthropic)
-
-```powershell
-$env:LLM_PIT_STOP_LIVE_MODEL = 'anthropic/claude-haiku-5-5'
-```
-
-**Groq** usa `GROQ_API_KEY`. [Groq no LiteLLM](https://docs.litellm.ai/docs/providers/groq)
-
-```powershell
-$env:LLM_PIT_STOP_LIVE_MODEL = 'groq/openai/gpt-oss-20b'
-```
-
-Salve como `primeiro_stream.py` e rode `python primeiro_stream.py` no mesmo terminal. O script faz uma chamada real.
+The following example makes one real generation call. For OpenCode Console, pass its API base and `api_key=os.environ["OPENCODE_API_KEY"]` to `LiteLLMAdapter`. [OpenCode inference API](https://opencode.ai/docs/console/api/inference/)
 
 ```python
 import asyncio
 import os
-
-from llm_pit_stop import Breakpoint, LiteLLMAdapter
-
+from llm_pit_stop import Guard, LiteLLMAdapter
 
 async def main():
     model = os.environ["LLM_PIT_STOP_LIVE_MODEL"]
-    session = Breakpoint(LiteLLMAdapter(model, max_completion_tokens=1024))
-    try:
-        await session.start("Explique em duas frases por que o céu é azul.")
-        async with asyncio.timeout(30):
-            while session.status().worker_pending and not session.get_response():
-                await asyncio.sleep(0.05)
-        await session.pause()
-        texto = session.get_response()
-        print(texto if texto else session.status())
-    finally:
-        await session.cancel()
-
+    adapter = LiteLLMAdapter(model, max_completion_tokens=1024)
+    guard = Guard.text(stop_at=["\r\n\r\n", "\n\n"])
+    async with guard.wrap_adapter(adapter, "Explain why the sky is blue.", read_timeout=30) as session:
+        print("".join([part async for part in session]))
 
 asyncio.run(main())
 ```
 
-#### OpenCode Console
+From the repository or sdist, run `python teste_manual.py` for the interactive offline demo. Enter advances one line and `q` stops. With a provider configured, `--live` authorizes one generation call. Groq users can install `.[groq]` and use `--report` to save observed usage for comparison with `--compare complete.json interrupted.json`. Results depend on reported provider usage and comparable requests.
 
-Configure `OPENCODE_API_KEY` com sua chave do OpenCode Console. No arquivo `primeiro_stream.py`, substitua as linhas que leem `model` e criam `session` pelo bloco abaixo, com a mesma indentação dentro de `main()`. Em seguida, rode `python primeiro_stream.py`. O prefixo `openai/` seleciona o formato Chat Completions no LiteLLM, e `api_base` envia a chamada ao OpenCode Console. [API de inferência do OpenCode](https://opencode.ai/docs/console/api/inference/)
-
-```python
-    session = Breakpoint(
-        LiteLLMAdapter(
-            "openai/glm-5.3",
-            api_base="https://opencode.ai/inference/openai/v1",
-            api_key=os.environ["OPENCODE_API_KEY"],
-            max_completion_tokens=1024,
-        )
-    )
-```
-
-O adapter lê `choices[].delta.content` da escolha de índice zero. O prefixo conserva espaços, repetições, quebras de linha e JSON incompleto. O adapter solicita streaming pela API de chat completions do SDK. [Documentação de streaming do LiteLLM](https://docs.litellm.ai/docs/completion/stream)
-
-Na árvore do repositório ou no pacote-fonte, `python teste_manual.py` oferece uma demonstração interativa. Você digita a pergunta e avança com Enter. O modo `python teste_manual.py --live` carrega a configuração do `.env` junto ao script e autoriza uma chamada real.
-
-## API e limites
-
-| Operação | Comportamento |
-| --- | --- |
-| `await start(prompt)` | Muda de `READY` para `RUNNING` e agenda a captura. Uma segunda chamada gera `RuntimeError`. |
-| `await pause()` | Fixa o prefixo de uma sessão `RUNNING` e solicita a limpeza em segundo plano. Em `READY`, gera `RuntimeError`. |
-| `get_response()` | Retorna uma string independente de atualizações futuras ao buffer. |
-| `status()` | Retorna um snapshot de estado local, transporte, falha, bytes capturados e tarefas pendentes. |
-| `await cancel()` | Muda `READY`, `RUNNING` ou `PAUSED` para `CANCELLED`, conserva o texto e aguarda até `cancel_timeout` pela limpeza existente. |
-
-Use a sessão no mesmo event loop e crie outra instância para cada geração. A captura termina no primeiro evento terminal aceito no cliente. Uma sessão `PAUSED` pode passar para `CANCELLED`. Repetir a pausa ou o cancelamento preserva o texto.
-
-O limite padrão de `max_response_bytes` é 1 MiB em UTF-8. Quando um fragmento ultrapassa a capacidade restante, a sessão rejeita o fragmento inteiro e muda para `FAILED` com `BUFFER_LIMIT`. O prefixo aceito permanece disponível. Falhas do adapter também preservam o prefixo e são representadas por códigos, sem mensagem bruta de exceção.
-
-O transporte passa por `NOT_OPENED`, `OPENING`, `OPEN` e `CLOSE_REQUESTED`, conforme a execução. `CLOSED` indica que o callback local de fechamento retornou. `CLOSE_FAILED` indica falha desse callback. `UNKNOWN` indica que o fechamento local ficou indeterminado, por exemplo, quando o adapter falha antes de entregar o stream ou quando o stream não oferece fechamento. `worker_pending` e `close_pending` indicam trabalho que ainda está em andamento.
-
-O prazo de `cancel()` é de um segundo por padrão e pressupõe que o event loop continue a executar. Um adapter que ignore cancelamento pode manter leitura ou limpeza pendente após o prazo. A pausa atua apenas na captura textual local. A interrupção da inferência remota, a economia de cobrança, o acesso ao raciocínio interno e a retomada da mesma geração ficam fora do contrato.
-
-## Testes e build
+## Test and build
 
 ```sh
-python -m pip install ".[test]"
-python -m coverage run -m pytest -rs
-python -m coverage report --show-missing
+python -m pip install ".[test,jev]"
+python -m coverage run -m pytest -m "not live"
 python -m coverage report --include="*/session.py" --fail-under=100
 python -m build
 ```
 
-Na validação local em Windows com CPython 3.11, 3.12, 3.13 e 3.14, cada suíte teve 44 testes simulados aprovados e um teste real pulado. A biblioteca teve 100% de cobertura de linhas e branches em cada versão. O teste de stress executa 128 sessões concorrentes com streams controlados por eventos.
-
-Um teste adicional usou LiteLLM 1.113.5 com `openai/gpt-4o-mini` contra um endpoint HTTP/SSE simulado em loopback. Uma requisição local confirmou a recuperação do prefixo e o fechamento local.
-
-### Integração real opt-in
-
-Instale os extras com `python -m pip install ".[test,litellm]"`. Escolha em `LLM_PIT_STOP_LIVE_MODEL` um modelo com Chat Completions em streaming aceito pelo LiteLLM e configure a autenticação de acordo com o provider. Se o teste precisar verificar uma variável de credencial antes da chamada, informe o **nome** dessa variável em `LLM_PIT_STOP_LIVE_KEY_ENV`. Para os prefixos `groq/` e `openai/`, a verificação usa `GROQ_API_KEY` e `OPENAI_API_KEY` por padrão. As variáveis do ambiente têm prioridade sobre o arquivo `.env` da raiz.
-
-A configuração abaixo é um exemplo de teste com GPT-OSS 20B via Groq. O modelo roda nos servidores da Groq e está sujeito à cota da conta. [Console de chaves da Groq](https://console.groq.com/keys) · [Limites do plano gratuito](https://console.groq.com/docs/rate-limits)
-
-```dotenv
-GROQ_API_KEY=
-LLM_PIT_STOP_LIVE_MODEL=groq/openai/gpt-oss-20b
-LLM_PIT_STOP_LIVE_KEY_ENV=GROQ_API_KEY
-```
-
-```powershell
-$env:LLM_PIT_STOP_LIVE_CALL_BUDGET = '1'
-python -m pytest -m live -rs -s
-```
-
-O teste solicita até 128 tokens de saída, pausa após o primeiro delta de texto recebido e verifica o prefixo e o fechamento local. A saída identifica provider, modelo, endpoint e versão do SDK quando a integração roda. Cada combinação de provider, modelo e SDK precisa de validação real própria.
-
-### Comparar consumo na Groq
-
-O teste manual mede os tokens de texto preservado quando o tokenizer está disponível e registra separadamente o consumo informado pela Groq. Ele usa o SDK da Groq para ler os dados enviados pelo provider no stream. Cada execução com `--live` faz uma chamada.
-
-```powershell
-python -m pip install ".[groq]"
-$pergunta = 'Explique em duas etapas quanto é 6 vezes 7.'
-python teste_manual.py --live --prompt $pergunta --report completa.json
-python teste_manual.py --live --prompt $pergunta --report interrompida.json
-python teste_manual.py --compare completa.json interrompida.json
-```
-
-Na primeira execução, pressione Enter até ela terminar. Na segunda, pressione `q` na etapa em que deseja parar. Use o mesmo modelo, limite e esforço de raciocínio. Os relatórios contêm métricas e o identificador da requisição quando disponível. A pergunta é representada por um hash.
-
-Se a interrupção acontecer antes do quadro final de uso da Groq, a comparação deixa a economia como desconhecida. Se você obtiver a contagem de saída nos logs da mesma requisição, passe o valor à comparação com `--reported-completion-tokens N`. A diferença entre duas execuções é uma observação, pois o modelo pode gerar respostas diferentes. [Métricas e logs do projeto na Groq](https://console.groq.com/docs/projects)
+Use `.[test]` to verify the core without the Jev extra. The ordinary suite blocks network connections. The older, opt-in LiteLLM integration test has a separate budget gate via `LLM_PIT_STOP_LIVE_CALL_BUDGET=1` and uses `pytest -m live`. The Jev smoke and corpus runner use their own explicit call budgets.

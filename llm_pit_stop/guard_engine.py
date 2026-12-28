@@ -213,6 +213,20 @@ class _Engine:
         self._accepted += 1
         return record.value
 
+    def _record(self, unit: Record) -> str | dict | object:
+        self._index += 1
+        try:
+            decision = evaluate(self._rules, unit.value, self._index)
+        except Exception:
+            self.error("RULE_ERROR")
+            return _STOP
+        if decision.action is Action.CONTINUE:
+            return self._deliver(unit)
+        if decision.action is Action.PAUSE:
+            self._pending = unit
+        self._decide(decision)
+        return _STOP
+
     def step(self) -> str | dict | object:
         if self.state is not GuardState.RUNNING:
             return _STOP
@@ -240,17 +254,7 @@ class _Engine:
             self._index += 1
             self._decide(Decision(Action.CANCEL, unit.reason))
         elif isinstance(unit, Record):
-            self._index += 1
-            try:
-                decision = evaluate(self._rules, unit.value, self._index)
-            except Exception:
-                self.error("RULE_ERROR")
-                return _STOP
-            if decision.action is Action.CONTINUE:
-                return self._deliver(unit)
-            if decision.action is Action.PAUSE:
-                self._pending = unit
-            self._decide(decision)
+            return self._record(unit)
         else:
             self.error("DECODER_ERROR")
         return _STOP

@@ -16,6 +16,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
+        extras: ["test", "test,jev"]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,10 +25,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install ".[test]"
+      - run: python -m pip install ".[${{ matrix.extras }}]"
       - run: python -m coverage run -m pytest -m "not live"
       - run: python -m coverage report --show-missing
       - run: python -m coverage report --include="*/session.py" --fail-under=100
       - run: python -m examples.demo
       - run: python -m llm_pit_stop.guard_demo
+      - run: python -m llm_pit_stop demo-semantic --auto
       - run: python -m build

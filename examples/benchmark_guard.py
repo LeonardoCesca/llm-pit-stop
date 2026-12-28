@@ -38,10 +38,11 @@ async def _legacy(count, breakpoint=Breakpoint, adapter=AsyncIterableAdapter):
         await session.cancel()
 
 
-def _guarded(count, protected):
-    from llm_pit_stop import AllowedValues, Guard
+def _guarded(count, protected, package=None):
+    if package is None:
+        import llm_pit_stop as package
 
-    guard = Guard.jsonl(rules=[AllowedValues("status", {"OK"})] if protected else [])
+    guard = package.Guard.jsonl(rules=[package.AllowedValues("status", {"OK"})] if protected else [])
     with guard.wrap(_lines(count)) as session:
         if sum(1 for _ in session) != count:
             raise RuntimeError("Guarded path lost records")
@@ -85,11 +86,14 @@ def _measure(workloads, repeats):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy-only", action="store_true", help="Use with the 0.1.0 wheel")
-    parser.add_argument("--published-package", type=Path, help="Path to the installed 0.1.0 package")
+    parser.add_argument("--published-package", type=Path, help="Path to the installed baseline package")
+    parser.add_argument("--local-only", action="store_true", help="Pair the local paths with a 0.2.0 baseline")
     parser.add_argument("--repeats", type=int, default=20)
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
+    if args.local_only and (not args.published_package or args.legacy_only):
+        parser.error("--local-only requires the installed 0.2.0 package and excludes --legacy-only")
 
     try:
         installed = version("llm-pit-stop")
@@ -108,12 +112,20 @@ def main():
             workloads.insert(0, ("published_legacy", 10_000, lambda: runner.run(
                 _legacy(10_000, published.Breakpoint, published.AsyncIterableAdapter)
             )))
+            if args.local_only:
+                if not hasattr(published, "Guard"):
+                    parser.error("--local-only requires a baseline with Guard.jsonl")
+                workloads += [
+                    ("published_jsonl", 10_000, lambda: _guarded(10_000, False, published)),
+                    ("published_protected", 10_000, lambda: _guarded(10_000, True, published)),
+                ]
         if not args.legacy_only:
             workloads += [
                 ("jsonl", 10_000, lambda: _guarded(10_000, False)),
                 ("protected", 10_000, lambda: _guarded(10_000, True)),
-                ("protected_100k", 100_000, lambda: _guarded(100_000, True)),
             ]
+            if not args.local_only:
+                workloads.append(("protected_100k", 100_000, lambda: _guarded(100_000, True)))
         print(json.dumps({
             "python": platform.python_version(), "os": platform.platform(),
             "processor": platform.processor(), "installed_distribution": installed,

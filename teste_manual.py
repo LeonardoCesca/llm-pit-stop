@@ -52,9 +52,9 @@ class StepStream:
 def local_adapter() -> Adapter:
     async def events(prompt: str):
         yield {"kind": "start"}
-        yield {"text": f"Etapa 1: recebi a pergunta \"{prompt}\".\n"}
-        yield {"text": "Etapa 2: "}
-        yield {"text": "montei uma resposta de demonstração.\nResposta: teste local concluído."}
+        yield {"text": f"Step 1: received the question \"{prompt}\".\n"}
+        yield {"text": "Step 2: "}
+        yield {"text": "prepared a demonstration response.\nAnswer: local test complete."}
 
     return EventStreamAdapter(events, text_from_event=lambda event: event.get("text"))
 
@@ -67,25 +67,25 @@ def live_adapter(
     require_groq_usage: bool,
 ) -> tuple[Adapter, str, str | None]:
     if find_spec("dotenv") is None:
-        raise RuntimeError('Instale os extras ".[groq]" para Groq ou ".[test,litellm]" para outros providers.')
+        raise RuntimeError('Install ".[groq]" for Groq or ".[test,litellm]" for other providers.')
 
     from dotenv import load_dotenv
 
     load_dotenv(Path(__file__).with_name(".env"), override=False)
     model = os.environ.get("LLM_PIT_STOP_LIVE_MODEL")
     if not model:
-        raise RuntimeError("Preencha LLM_PIT_STOP_LIVE_MODEL no .env.")
+        raise RuntimeError("Set LLM_PIT_STOP_LIVE_MODEL in the environment or .env.")
 
     key_env = os.environ.get("LLM_PIT_STOP_LIVE_KEY_ENV")
     if key_env and not os.environ.get(key_env):
-        raise RuntimeError(f"Preencha {key_env} no .env ou no ambiente.")
+        raise RuntimeError(f"Set {key_env} in the environment or .env.")
     if reasoning_effort is None and model in GROQ_GPT_OSS_MODELS:
         reasoning_effort = "low"
     if model.startswith("groq/") and find_spec("groq") is not None:
         key_env = key_env or "GROQ_API_KEY"
         api_key = os.environ.get(key_env)
         if not api_key:
-            raise RuntimeError(f"Preencha {key_env} no .env ou no ambiente.")
+            raise RuntimeError(f"Set {key_env} in the environment or .env.")
         return (
             GroqMeasurementAdapter(
                 model,
@@ -99,9 +99,9 @@ def live_adapter(
             reasoning_effort,
         )
     if require_groq_usage:
-        raise RuntimeError('Para salvar medições, escolha um modelo groq/ e instale ".[groq]".')
+        raise RuntimeError('To save usage data, choose a groq/ model and install ".[groq]".')
     if find_spec("litellm") is None:
-        raise RuntimeError('Para os demais providers, instale python -m pip install ".[test,litellm]".')
+        raise RuntimeError('For other providers, run python -m pip install ".[test,litellm]".')
     return (
         LiteLLMAdapter(
             model,
@@ -134,96 +134,96 @@ async def review_response(adapter: Adapter, prompt: str, finish_reasons: list[st
             if not steps.ready.is_set():
                 status = session.status()
                 if status.state is SessionState.FAILED:
-                    raise RuntimeError(f"A captura falhou: {status.failure}.")
+                    raise RuntimeError(f"Stream capture failed with {status.failure}.")
                 if not shown.strip():
                     if "length" in finish_reasons:
                         raise RuntimeError(
-                            "O limite de tokens foi atingido antes de sair texto visível. "
-                            "Aumente --max-tokens e tente novamente."
+                            "The model reached its token limit before returning visible text. "
+                            "Increase --max-tokens and try again."
                         )
                     raise RuntimeError(
-                        "O provider encerrou o stream sem texto visível. "
-                        "Tente uma pergunta curta ou um modelo com streaming textual."
+                        "The provider ended the stream before returning visible text. "
+                        "Try a shorter question or a model that streams text."
                     )
                 break
 
             steps.ready.clear()
             if delta.strip():
                 try:
-                    choice = await asyncio.to_thread(input, "Enter para continuar, q para encerrar: ")
+                    choice = await asyncio.to_thread(input, "Press Enter to continue or q to stop. ")
                 except EOFError:
                     choice = "q"
                 if choice.strip().lower() == "q":
                     await session.pause()
-                    print(f"Na pausa final: {session.status().state} / {session.status().transport}")
+                    print(f"On final pause {session.status().state} / {session.status().transport}")
                     break
             steps.advance.set()
     finally:
         await session.cancel()
-        print(f"Após a limpeza: {session.status().state} / {session.status().transport}")
+        print(f"After cleanup {session.status().state} / {session.status().transport}")
 
     if session.get_response() != shown:
-        raise RuntimeError("O texto capturado mudou após o encerramento.")
+        raise RuntimeError("The captured text changed after cleanup.")
     if session.status().transport is not TransportState.CLOSED:
-        raise RuntimeError("O fechamento local do transporte ficou sem confirmação.")
+        raise RuntimeError("The local transport close could not be confirmed.")
     if "length" in finish_reasons:
-        print("O limite de tokens foi atingido. A resposta acima pode estar incompleta.")
-    print("PASS: texto preservado e transporte encerrado localmente.")
+        print("The model reached its token limit. The response may be incomplete.")
+    print("PASS — text preserved and local transport closed.")
     result = "interrupted" if session.status().state is SessionState.CANCELLED else "complete"
     return shown, result
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Digite uma pergunta e avance pela resposta com Enter.")
-    parser.add_argument("--live", action="store_true", help="Autoriza uma chamada ao modelo do .env.")
-    parser.add_argument("--prompt", help="Fornece a pergunta sem digitar no terminal.")
+    parser = argparse.ArgumentParser(description="Enter a question and step through the response.")
+    parser.add_argument("--live", action="store_true", help="Allow one call to the configured model.")
+    parser.add_argument("--prompt", help="Supply the question without typing it interactively.")
     parser.add_argument(
         "--max-tokens",
         type=int,
         default=DEFAULT_MAX_TOKENS,
-        help="Limite de tokens no modo real. Padrão: %(default)s.",
+        help="Output token limit for live mode. Default %(default)s.",
     )
-    parser.add_argument("--reasoning-effort", help="Esforço de raciocínio, se o modelo oferecer essa opção.")
-    parser.add_argument("--report", type=Path, help="Salva as métricas da chamada Groq em um novo JSON.")
+    parser.add_argument("--reasoning-effort", help="Reasoning effort if the chosen model supports it.")
+    parser.add_argument("--report", type=Path, help="Save metrics from a Groq call to a new JSON file.")
     parser.add_argument(
         "--compare",
         nargs=2,
         type=Path,
-        metavar=("COMPLETA", "INTERROMPIDA"),
-        help="Compara dois relatórios locais sem chamar o provider.",
+        metavar=("COMPLETE", "INTERRUPTED"),
+        help="Compare two local reports offline.",
     )
     parser.add_argument(
         "--reported-completion-tokens",
         type=int,
-        help="Com --compare, preenche o consumo de saída do teste interrompido com o valor do log da Groq.",
+        help="With --compare, supply the interrupted call's output token count from the Groq log.",
     )
     args = parser.parse_args()
     if args.reported_completion_tokens is not None and (
         args.compare is None or args.reported_completion_tokens < 0
     ):
-        parser.error("--reported-completion-tokens requer --compare e um valor não negativo.")
+        parser.error("--reported-completion-tokens requires --compare and a nonnegative value.")
     if args.compare:
         if args.live or args.report or args.prompt is not None:
-            parser.error("--compare usa apenas relatórios existentes.")
+            parser.error("--compare only accepts existing reports.")
         try:
             compare_reports(*args.compare, args.reported_completion_tokens)
         except (OSError, ValueError) as error:
-            parser.exit(1, f"FAIL: {error}\n")
+            parser.exit(1, f"FAIL — {error}\n")
         return
     if args.report:
         if not args.live:
-            parser.error("--report requer --live.")
+            parser.error("--report requires --live.")
         if args.report.exists() or args.report.is_symlink() or not args.report.parent.is_dir():
-            parser.error("--report precisa apontar para um arquivo novo em uma pasta existente.")
+            parser.error("--report must point to a new file in an existing directory.")
     if args.max_tokens <= 0:
-        parser.error("--max-tokens deve ser maior que zero.")
+        parser.error("--max-tokens must be positive.")
 
     try:
-        prompt = args.prompt if args.prompt is not None else input("Digite sua pergunta: ")
+        prompt = args.prompt if args.prompt is not None else input("Enter your question. ")
     except EOFError:
-        parser.error("Digite uma pergunta ou informe --prompt.")
+        parser.error("Enter a question or pass --prompt.")
     if not prompt.strip():
-        parser.error("A pergunta deve conter texto.")
+        parser.error("The question must contain text.")
 
     finish_reasons: list[str] = []
     usage = GroqUsage()
@@ -232,34 +232,33 @@ def main() -> None:
             adapter, model, effort = live_adapter(
                 args.max_tokens, args.reasoning_effort, finish_reasons.append, usage, bool(args.report)
             )
-            print(f"Modo real: {model}, 1 chamada, limite de {args.max_tokens} tokens na geração.")
+            print(f"Live mode uses {model} for one call with an output limit of {args.max_tokens} tokens.")
             prompt = (
-                "Responda à pergunta abaixo com uma explicação pública e breve. "
-                "Se a pergunta exige dados atuais que você não tem, diga isso sem inventar dados. "
-                "Escreva uma ou duas justificativas, cada uma em uma linha que começa "
-                "com 'Etapa 1:' ou 'Etapa 2:'. Termine com outra linha que começa "
-                f"com 'Resposta:'.\n\nPergunta: {prompt}"
+                "Answer in the language of the question with a brief public explanation. "
+                "If the question needs current data you lack, say so. "
+                "Write one or two explanation lines starting with 'Step 1:' or 'Step 2:'. "
+                f"End with a separate line starting with 'Answer:'.\n\nQuestion: {prompt}"
             )
         else:
             adapter = local_adapter()
-            print("Modo local com eventos simulados.")
+            print("Local mode uses simulated events.")
         text, result = asyncio.run(review_response(adapter, prompt, finish_reasons))
         if args.live:
             tokens = visible_tokens(model, text)
             byte_count = len(text.encode("utf-8"))
             if tokens is None:
-                print(f"Texto preservado: {byte_count} bytes. Tokenizador indisponível.")
+                print(f"Preserved text uses {byte_count} bytes. The tokenizer is unavailable.")
             else:
-                print(f"Texto preservado: {tokens} tokens visíveis, {byte_count} bytes.")
+                print(f"Preserved text uses {tokens} visible tokens and {byte_count} bytes.")
             if usage.completion_tokens is None:
-                print("Consumo de saída indisponível. Nenhuma economia pode ser calculada com esta chamada.")
+                print("Output usage is unavailable. Token savings are unknown.")
             else:
                 print(
-                    f"Uso informado pela Groq: entrada={usage.prompt_tokens}, "
-                    f"saída={usage.completion_tokens}, total={usage.total_tokens}."
+                    f"Groq reported input={usage.prompt_tokens}, "
+                    f"output={usage.completion_tokens}, total={usage.total_tokens}."
                 )
             if usage.request_id:
-                print(f"ID da requisição Groq: {usage.request_id}")
+                print(f"Groq request ID {usage.request_id}")
             if args.report:
                 save_report(
                     args.report,
@@ -277,13 +276,13 @@ def main() -> None:
                         **asdict(usage),
                     },
                 )
-                print(f"Relatório salvo em {args.report}.")
+                print(f"Report saved to {args.report}.")
     except TimeoutError:
-        parser.exit(1, "FAIL: a espera pela próxima etapa excedeu 30 segundos.\n")
+        parser.exit(1, "FAIL — the next step took more than 30 seconds.\n")
     except RuntimeError as error:
-        parser.exit(1, f"FAIL: {error}\n")
+        parser.exit(1, f"FAIL — {error}\n")
     except OSError as error:
-        parser.exit(1, f"FAIL: {error}\n")
+        parser.exit(1, f"FAIL — {error}\n")
 
 
 if __name__ == "__main__":
