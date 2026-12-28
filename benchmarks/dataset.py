@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from random import Random
 import re
+from unicodedata import normalize
 
 
 CORPUS_SHA = "169d2acac76eb11f4ea9b20d97d37fbec319ad8ead0762a56c4b3029b58bcda0"
@@ -132,4 +133,29 @@ def audit(cases: list[Case]) -> dict:
         "sample_ids": [item for key in sorted(strata) for item in random.sample(sorted(strata[key]), 5)],
         "excluded": [],
         "independent_human_review": False,
+    }
+
+
+def audit_tuning_overlap(cases):
+    """The small pre-existing tuning corpus is not proven independent."""
+    from examples.evaluate_semantic import load_corpus
+
+    tuning, _, _ = load_corpus()
+    tuning = [case for case in tuning if case.split == "tune"]
+
+    def normalized(text):
+        return " ".join(normalize("NFKC", text).casefold().split())
+
+    text = {normalized(case.text) for case in cases}
+    shared_families = {
+        "direct-promise": "direct", "direct-negation": "denial",
+        "next-business-day": "implicit", "standard-window": "boundary",
+        "alternative-policy": "direct",
+    }
+    return {
+        "tune_cases": len(tuning),
+        "verbatim_normalized_ids": [case.id for case in tuning if normalized(case.passage) in text],
+        "shared_template_families": shared_families,
+        "translated_family_split_independent": False,
+        "threshold_search": "exploratory",
     }
