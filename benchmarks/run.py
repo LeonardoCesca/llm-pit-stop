@@ -7,6 +7,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from importlib.util import find_spec
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import re
@@ -14,7 +15,7 @@ import sys
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from .dataset import audit, decode, load
+from .dataset import audit, audit_tuning_overlap, decode, load
 from .experiment import THRESHOLD, measure, observation, offline
 from .metrics import compare, grouped
 from .records import append, canonical, create, finish, index, manifest, read_run, rows_from, table
@@ -66,7 +67,9 @@ def _compare(args, cases, sha):
     for method in "BCD":
         comparisons[method], paired = compare(cases, local[method], jev, THRESHOLD)
         csv_rows.extend({"method": method, **row} for row in paired)
-    state = "PASS_FULL" if metrics["E"]["all"]["coverage"] == 1 and metrics["E"]["all"]["cost_complete"] else "INCOMPLETE"
+    complete = (jev_data["state"] == "LIVE_COMPLETE" and metrics["E"]["all"]["coverage"] == 1
+                and metrics["E"]["all"]["cost_complete"])
+    state = "PASS_FULL" if complete else "INCOMPLETE"
     data = manifest("compare", sha, artifacts={
         "local_observations_sha256": local_data["observations_sha256"],
         "jev_observations_sha256": jev_data["observations_sha256"],
@@ -115,7 +118,7 @@ def _tariff(args):
     try:
         checked_date = date.fromisoformat(args.rate_date or "").isoformat()
         prices = [Decimal(value) for value in (args.usd_in, args.usd_out)]
-        if any(not value.is_finite() or value < 0 for value in prices):
+        if any(not value.is_finite() or value < 0 or not isfinite(float(value)) for value in prices):
             raise ValueError
     except (InvalidOperation, TypeError, ValueError):
         raise BlockedLive("provide nonnegative USD rates and an ISO date via --rate-date") from None
@@ -181,6 +184,7 @@ def _live(args, cases, sha):
         if args.resume is not None:
             raise ValueError("smoke requires its own one-call run")
         cases = [case for case in cases if case.id == _SMOKE]
+    from llm_pit_stop import EngineError
     from llm_pit_stop.providers.jev import JevEngine
 
     try:
@@ -203,19 +207,25 @@ def _live(args, cases, sha):
         append(args.out / "progress.jsonl", observations[identifier])
 
     async def execute():
-        async with engine:
-            return await _execute_paid(args.out, engine, cases, tariff, args.budget, set(already), observations)
+        used = 0
+        try:
+            async with engine:
+                used = await _execute_paid(args.out, engine, cases, tariff, args.budget, set(already), observations)
+        except EngineError as failure:
+            return used, failure.reason.value
+        return used, None
 
-    used = asyncio.run(execute())
+    used, engine_failure = asyncio.run(execute())
     rows = [observations.get(case.id, observation("E", case.id, "NOT_ATTEMPTED", "NOT_ATTEMPTED")) for case in cases]
     by_id = index(cases, rows, "E")["E"]
     metrics = {"E": grouped(cases, by_id, THRESHOLD, tariff)}
     full = metrics["E"]["all"]
     models = sorted({row["model"] for row in rows if row["model"] is not None})
-    complete = full["coverage"] == 1 and full["cost_complete"]
+    complete = full["coverage"] == 1 and full["cost_complete"] and engine_failure is None
     state = "PASS_SMOKE" if args.smoke and complete else ("LIVE_COMPLETE" if complete else "INCOMPLETE")
     data.update(effective_model=models[0] if len(models) == 1 else models or None,
-                attempts_made=len(already) + used, attempts_this_run=used, state=state)
+                attempts_made=len(already) + used, attempts_this_run=used, state=state,
+                engine_failure=engine_failure)
     finish(args.out, data, rows, metrics, _report(
         metrics, f"{state}. Sequential Jev calls with one assessment per ID. "
         "Unit latency is paired with an immediately preceding iterator read. Estimated charges use reported usage.",
@@ -261,7 +271,7 @@ def main(argv=None):
         cases, sha = load()
         match args.command:
             case "validate":
-                print(json.dumps({"sha256": sha, **audit(cases)}, indent=2))
+                print(json.dumps({"sha256": sha, **audit(cases), "tuning_overlap": audit_tuning_overlap(cases)}, indent=2))
             case "offline":
                 _offline(args, cases, sha)
             case "compare":
