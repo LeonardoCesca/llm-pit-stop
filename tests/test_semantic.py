@@ -2,6 +2,7 @@ import asyncio
 import json
 from math import nextafter
 from random import Random
+import sys
 
 import pytest
 
@@ -272,5 +273,219 @@ def test_budget_auth_and_no_assessment_are_visible(mode):
             assert events[-1].probability is None
             if response == 0:
                 assert events[0].probability == 0
+
+    asyncio.run(run())
+
+
+def test_redaction_original_output_and_safe_observers(caplog, capsys):
+    async def run():
+        engine = FakeEngine()
+        contexts = []
+        observer_error = RuntimeError("OBSERVER_EXCEPTION_SENTINEL")
+
+        def redact(context, passage):
+            contexts.append((context, passage))
+            return "redacted reference", "redacted passage"
+
+        def observer(event):
+            raise observer_error
+
+        source = Source("PASSAGE_SENTINEL\r\n")
+        guard = Guard.semantic(
+            engine=engine, question="QUESTION_SENTINEL", context="REFERENCE_SENTINEL", redact=redact,
+            on_decision=observer, on_event=observer, mode="enforce",
+        )
+        async with guard.awrap(source) as session:
+            assert await collect(session) == ["PASSAGE_SENTINEL\r\n"]
+        assert contexts == [("REFERENCE_SENTINEL", "PASSAGE_SENTINEL")]
+        sent, = engine.received
+        assert (sent.context, sent.text, sent.question) == (
+            "redacted reference", "redacted passage", "QUESTION_SENTINEL",
+        )
+        assert session.report.observer_failures == 2
+        assert session.report.state == "COMPLETED"
+        evidence = repr(session) + repr(guard) + repr(sent) + json.dumps(session.report.to_dict())
+        evidence += caplog.text + capsys.readouterr().out
+        assert all(item not in evidence for item in [
+            "SENTINEL", "redacted reference", "redacted passage",
+        ])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("result", ["exception", "unit_limit", "context_limit"])
+def test_bad_redaction_never_sends(result):
+    def redact(context, passage):
+        if result == "exception":
+            raise OSError("PRIVATE_REDACTION_EXCEPTION")
+        if result == "unit_limit":
+            return context, "😀"
+        return "😀", passage
+
+    async def run():
+        engine = FakeEngine()
+        guard = Guard.semantic(
+            engine=engine, question="Question?", max_unit_bytes=3, max_context_bytes=3,
+            redact=redact, mode="enforce", action="CANCEL",
+        )
+        source = Source("key", "")
+        async with guard.awrap(source) as session:
+            assert await collect(session) == []
+            assert session.report.reason == "REDACTION_ERROR"
+            assert session.report.state == "PAUSED"
+            await session.resume(resolution="approve")
+            assert await collect(session) == ["key"]
+        assert session.report.calls_attempted == 0
+        assert session.report.failures == {"REDACTION_ERROR": 1}
+        assert not engine.received
+        assert "PRIVATE_REDACTION_EXCEPTION" not in repr(session.report)
+
+    asyncio.run(run())
+
+
+def test_timeout_engine_failure_and_partial_usage_are_distinct():
+    async def run():
+        class Engine:
+            model = "fake-model"
+
+            async def evaluate(self, checkpoint):
+                if checkpoint.index == 1:
+                    return Assessment(0, self.model, input_tokens=3)
+                if checkpoint.index == 2:
+                    try:
+                        await asyncio.Future()
+                    except asyncio.CancelledError:
+                        raise EngineError(AssessmentFailure.PROVIDER_ERROR) from None
+                raise OSError("ENGINE_EXCEPTION_SENTINEL")
+
+        async with Guard.semantic(
+            engine=Engine(), question="Question?", timeout_ms=15,
+        ).awrap(Source("one\ntwo\nthree")) as session:
+            assert await collect(session) == ["one\n", "two\n", "three"]
+        report = session.report
+        assert report.failures == {"TIMEOUT": 1, "ENGINE_ERROR": 1}
+        assert report.calls_attempted == 3
+        assert report.units_assessed == 1
+        assert report.evaluator_input_tokens == 3
+        assert report.evaluator_output_tokens is None
+        assert not report.coverage_complete and not report.usage_complete
+        assert "ENGINE_EXCEPTION_SENTINEL" not in repr(report)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("late_error", [False, True])
+def test_external_cancellation_ignores_late_engine_results_and_waits_for_cleanup(late_error):
+    async def run():
+        reached_engine, reached_close, release_close = (asyncio.Event() for _ in range(3))
+
+        class LateEngine:
+            model = "late-model"
+
+            async def evaluate(self, checkpoint):
+                reached_engine.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    if late_error:
+                        raise OSError("IGNORED_EXCEPTION") from None
+                    return Assessment(0, self.model)
+
+        class SlowClose(Source):
+            async def aclose(self):
+                reached_close.set()
+                await release_close.wait()
+                await super().aclose()
+
+        source = SlowClose("sent\n", "unread", close_error=OSError("CLOSE_EXCEPTION_SENTINEL"))
+        guard = Guard.semantic(engine=LateEngine(), question="Question?")
+        async with guard.awrap(source) as session:
+            pending = asyncio.create_task(anext(session))
+            await reached_engine.wait()
+            pending.cancel()
+            async with asyncio.timeout(2):
+                await reached_close.wait()
+            pending.cancel()
+            await asyncio.sleep(0)
+            assert not pending.done()
+            release_close.set()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        assert source.reads == source.closes == 1
+        assert session.report.first_reason == session.report.reason == "EXTERNAL_CANCEL"
+        assert session.report.state == "CANCELLED"
+        assert session.report.local_close == "FAILED"
+        assert session.report.calls_attempted == 1 and session.report.units_delivered == 0
+        assert session.report.last_evaluation.probability is None
+        assert "SENTINEL" not in repr(session.report)
+
+    asyncio.run(run())
+
+
+def test_concurrent_sessions_share_an_engine_without_mixing_state_or_tasks():
+    async def run():
+        class ConcurrentEngine:
+            model = "shared-model"
+
+            def __init__(self):
+                self.active = set()
+                self.calls = []
+
+            async def evaluate(self, checkpoint):
+                assert checkpoint.context not in self.active
+                self.active.add(checkpoint.context)
+                try:
+                    await asyncio.sleep(0)
+                    self.calls.append((checkpoint.context, checkpoint.index))
+                    return Assessment(.99 if checkpoint.index == 2 else .01, self.model, 4, 0)
+                finally:
+                    self.active.remove(checkpoint.context)
+
+        engine = ConcurrentEngine()
+
+        async def one(index):
+            source = Source(f"{index}a\n", f"{index}b\n", f"{index}c\n")
+            guard = Guard.semantic(
+                engine=engine, question="Question?", context=str(index), mode="enforce", action="CANCEL",
+            )
+            async with guard.awrap(source) as session:
+                assert await collect(session) == [f"{index}a\n"]
+            assert source.reads == 2 and source.closes == 1
+            assert session.report.calls_attempted == 2
+            assert session.report.evaluator_input_tokens == 8
+            assert session.report.first_reason == "SEMANTIC_VIOLATION"
+
+        before = set(asyncio.all_tasks())
+        await asyncio.gather(*(one(index) for index in range(100)))
+        assert set(asyncio.all_tasks()) == before
+        assert sorted(engine.calls) == sorted((str(i), j) for i in range(100) for j in (1, 2))
+        assert not engine.active
+
+    asyncio.run(run())
+
+
+def test_custom_engine_without_extra_and_legacy_line_rules(monkeypatch):
+    from llm_pit_stop.providers.jev import JevEngine
+
+    class LocalEngine:
+        async def evaluate(self, checkpoint):
+            return Assessment(.1, "custom")
+
+    async def run():
+        monkeypatch.setitem(sys.modules, "httpx", None)
+        with pytest.raises(RuntimeError, match=r"Install llm-pit-stop\[jev\]"):
+            async with JevEngine(api_key="sentinel-key", model="jev-custom"):
+                pytest.fail("Jev opened without the extra")
+        guard = Guard.semantic(
+            engine=LocalEngine(), model="custom", rules=[AllowedValues("text", {"safe"})],
+            question="Question?",
+        )
+        async with guard.awrap(Source("unsafe!\nsafe\n", "unread")) as session:
+            assert await collect(session) == []
+            assert session.report.reason == "VALUE_NOT_ALLOWED"
+            assert session.report.calls_attempted == 0
+        async with guard.awrap(Source("safe\n")) as session:
+            assert await collect(session) == ["safe\n"]
+            assert session.report.effective_model == "custom"
 
     asyncio.run(run())
