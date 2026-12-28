@@ -80,7 +80,7 @@ def _record(raw: bytes) -> Iterator[Record | Invalid]:
         yield Record(value, raw) if isinstance(value, dict) else Invalid("NOT_OBJECT")
 
 
-class JsonLinesDecoder:
+class _DelimitedDecoder:
     def __init__(self, max_record_bytes: int):
         if type(max_record_bytes) is not int or max_record_bytes <= 0:
             raise ValueError("max_record_bytes must be a positive integer")
@@ -90,6 +90,9 @@ class JsonLinesDecoder:
     @property
     def partial(self) -> bytes:
         return bytes(self._buffer)
+
+    def _line(self, raw: bytes, delimiter: bytes) -> Iterator[Unit]:
+        raise NotImplementedError
 
     def feed(self, chunk: str | bytes) -> Iterator[Unit]:
         if not isinstance(chunk, (str, bytes)):
@@ -128,12 +131,13 @@ class JsonLinesDecoder:
                     yield Invalid("RECORD_TOO_LARGE")
                 return
             self._buffer.clear()
-            if raw.endswith(b"\r"):
+            crlf = raw.endswith(b"\r")
+            if crlf:
                 raw = raw[:-1]
             if len(raw) > self._limit:
                 yield Invalid("RECORD_TOO_LARGE")
                 return
-            yield from _record(raw)
+            yield from self._line(raw, b"\r\n" if crlf else b"\n")
             start = newline + 1
 
     def finish(self) -> Iterator[Unit]:
@@ -142,4 +146,9 @@ class JsonLinesDecoder:
         if len(raw) > self._limit:
             yield Invalid("RECORD_TOO_LARGE")
         else:
-            yield from _record(raw)
+            yield from self._line(raw, b"")
+
+
+class JsonLinesDecoder(_DelimitedDecoder):
+    def _line(self, raw: bytes, delimiter: bytes) -> Iterator[Unit]:
+        return _record(raw)
