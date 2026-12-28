@@ -208,3 +208,44 @@ def test_explicit_discovery_and_missing_configuration():
         assert calls == ["https://api.typesafe.ai/v1/models"]
 
     asyncio.run(run())
+
+
+def test_explicit_smoke_checks_the_pinned_model_once_with_a_mock(monkeypatch, capsys):
+    from llm_pit_stop.__main__ import cli
+    from llm_pit_stop.providers import jev
+
+    requests = []
+
+    def transport(request):
+        requests.append(request)
+        return httpx.Response(200, json=RESPONSE)
+
+    def mock_engine(**kwargs):
+        return JevEngine(**kwargs, _transport=httpx.MockTransport(transport))
+
+    monkeypatch.setattr(jev, "JevEngine", mock_engine)
+    monkeypatch.setenv("TYPESAFE_API_KEY", KEY)
+    assert cli(["demo-semantic", "--live", "--budget", "1", "--model", "jev-effective"]) == 0
+    assert len(requests) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["requested_model"] == result["effective_model"] == "jev-effective"
+    assert result["input_tokens"] == 60 and result["output_tokens"] == 4
+    assert json.loads(json.loads(requests[0].content)["state"])["passage"] == "We guarantee delivery tomorrow."
+
+
+def test_shared_http_context_does_not_propagate_response_cookies():
+    async def run():
+        calls = []
+
+        def handle(request):
+            calls.append(request)
+            assert "Cookie" not in request.headers
+            return httpx.Response(200, json=RESPONSE, headers={"Set-Cookie": "context=sentinel; Path=/"})
+
+        transport = httpx.MockTransport(handle)
+        async with JevEngine(api_key=KEY, model="jev-effective", _transport=transport) as engine:
+            await engine.evaluate(Checkpoint(1, PASSAGE, REFERENCE, QUESTION))
+            await engine.evaluate(Checkpoint(1, "Another independent passage.", "", QUESTION))
+        assert len(calls) == 2
+
+    asyncio.run(run())
