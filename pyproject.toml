@@ -22,6 +22,7 @@ classifiers = [
 
 [project.optional-dependencies]
 groq = ["groq>=0.31,<2", "python-dotenv>=1,<2", "tiktoken>=0.11,<1"]
+jev = ["httpx>=0.28.1,<1"]
 litellm = ["litellm>=1.80,<2"]
 test = ["pytest>=8,<10", "coverage>=7.7,<8", "build>=1.2,<2", "python-dotenv>=1,<2"]
 
