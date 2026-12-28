@@ -99,7 +99,7 @@ class JevEngine:
         )
         return self
 
-    async def __aexit__(self, *exc) -> None:
+    async def __aexit__(self, exc_type, exc, traceback) -> None:
         client, self._client = self._client, None
         if client is not None:
             try:
@@ -108,7 +108,7 @@ class JevEngine:
                 pass
             else:
                 return
-            if exc[0] is None:
+            if exc_type is None:
                 raise EngineError(AssessmentFailure.PROVIDER_ERROR)
 
     def _validate_ready(self) -> None:
