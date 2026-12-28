@@ -9,6 +9,9 @@ from .contracts import (
     TextStream,
     TransportState,
 )
+from .decision import (
+    Assessment, AssessmentFailure, Checkpoint, DecisionEngine, DecisionPolicy, EngineError, SemanticMode,
+)
 from .decoders import Decoder, Invalid, Marker, Record
 from .guard import AsyncGuardSession, Guard, GuardSession
 from .guard_engine import GuardEvent, GuardReport, GuardState, RemoteCancel
@@ -19,11 +22,17 @@ __all__ = [
     "Adapter",
     "Action",
     "AllowedValues",
+    "Assessment",
+    "AssessmentFailure",
     "AsyncGuardSession",
     "AsyncIterableAdapter",
     "Breakpoint",
+    "Checkpoint",
     "Decision",
+    "DecisionEngine",
+    "DecisionPolicy",
     "Decoder",
+    "EngineError",
     "EventStreamAdapter",
     "FailureReason",
     "Guard",
@@ -38,6 +47,7 @@ __all__ = [
     "RecordLimit",
     "RemoteCancel",
     "Rule",
+    "SemanticMode",
     "SessionState",
     "SessionStatus",
     "TextStream",
