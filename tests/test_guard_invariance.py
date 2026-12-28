@@ -1,5 +1,7 @@
 import asyncio
+import json
 from random import Random
+import re
 from types import SimpleNamespace
 
 from llm_pit_stop import (
@@ -139,6 +141,8 @@ def test_custom_decoder_and_offline_demo(capsys):
     assert list(session) == [{"name": "A", "status": "OK"}]
     assert session.history == ({"name": "A", "status": "OK"},)
     main()
-    output = capsys.readouterr().out
-    assert "47 blocos não solicitados" in output
-    assert "1 bloco lido com 50 registros, 2 entregues" in output
+    unprotected, protected, grouped, report = capsys.readouterr().out.splitlines()
+    assert [re.findall(r"\d+", line) for line in (unprotected, protected, grouped)] == [
+        ["50", "50", "0"], ["3", "2", "47"], ["1", "50", "2", "0"],
+    ]
+    assert json.loads(report)["reason"] == "VALUE_NOT_ALLOWED"
