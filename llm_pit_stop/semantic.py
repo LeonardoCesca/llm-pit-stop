@@ -365,27 +365,29 @@ class _SemanticEngine(_Engine):
                 return AssessmentFailure.REDACTION_ERROR
         checkpoint = Checkpoint(self._eligible, passage, context, settings.question)
         self._attempts += 1
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + settings.timeout_seconds
         start = perf_counter()
         task = asyncio.current_task()
         cancellations = task.cancelling() if task is not None else 0
         try:
-            async with asyncio.timeout(settings.timeout_seconds) as deadline:
+            async with asyncio.timeout_at(deadline) as timeout:
                 result = await settings.engine.evaluate(checkpoint)
-            if task is not None and task.cancelling() > cancellations:
-                raise asyncio.CancelledError
-            if deadline.expired():
-                return AssessmentFailure.TIMEOUT
-            return result if isinstance(result, Assessment) else AssessmentFailure.INVALID_RESPONSE
         except TimeoutError:
-            return AssessmentFailure.TIMEOUT
+            result = AssessmentFailure.TIMEOUT
         except EngineError as error:
-            if error.reason is AssessmentFailure.AUTH_ERROR:
-                self._auth_failed = True
-            return error.reason
+            result = error.reason
         except Exception:
-            return AssessmentFailure.ENGINE_ERROR
+            result = AssessmentFailure.ENGINE_ERROR
         finally:
             self._evaluator_ms += (perf_counter() - start) * 1000
+        if task is not None and task.cancelling() > cancellations:
+            raise asyncio.CancelledError
+        if timeout.expired() or loop.time() >= deadline:
+            return AssessmentFailure.TIMEOUT
+        if result is AssessmentFailure.AUTH_ERROR:
+            self._auth_failed = True
+        return result if isinstance(result, (Assessment, AssessmentFailure)) else AssessmentFailure.INVALID_RESPONSE
 
     def _decision_event(
         self, decision: PolicyResult, assessment: Assessment | None, duration: float, *, attempted: bool
@@ -409,6 +411,7 @@ class _SemanticEngine(_Engine):
         try:
             result = await self._evaluate(output)
         except asyncio.CancelledError:
+            self._failures["EXTERNAL_CANCEL"] = 1
             self._decision_event(
                 PolicyResult(Action.PAUSE, Action.CANCEL, "EXTERNAL_CANCEL"), None,
                 self._evaluator_ms - time_before, attempted=self._attempts > attempt_before,
