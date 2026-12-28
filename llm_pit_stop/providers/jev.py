@@ -1,6 +1,7 @@
 """Optional TypeSafe AI System One evaluator."""
 
 import asyncio
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 import json
 import zlib
 
@@ -10,6 +11,11 @@ from ..decoders import _float, _nonfinite, _object
 
 _BASE_URL = "https://api.typesafe.ai"
 _MAX_RESPONSE_BYTES = 65_536
+
+
+class _RejectCookies(DefaultCookiePolicy):
+    def set_ok(self, cookie, request) -> bool:
+        return False
 
 
 def _status_failure(status: int) -> AssessmentFailure | None:
@@ -96,6 +102,7 @@ class JevEngine:
             base_url=_BASE_URL, transport=transport, timeout=None, verify=True,
             follow_redirects=False, trust_env=False,
             headers={"Accept": "application/json", "Accept-Encoding": "identity"},
+            cookies=CookieJar(policy=_RejectCookies()),
         )
         return self
 
