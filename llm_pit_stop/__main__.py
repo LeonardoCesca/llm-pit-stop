@@ -13,24 +13,24 @@ async def main() -> None:
 
     async def stream(prompt: str):
         yield f"{prompt}\n"
-        yield "Primeira parte da resposta."
+        yield "First part of the response."
         reading_tail.set()
         await asyncio.Future()
-        yield "Trecho posterior."
+        yield "Later part of the response."
 
     session = Breakpoint(AsyncIterableAdapter(stream))
     try:
-        await session.start("Análise")
+        await session.start("Example response")
         await reading_tail.wait()
         await session.pause()
         print(session.get_response())
         status = session.status()
-        print(f"Na pausa: {status.state} / {status.transport}")
+        print(f"On pause {status.state} / {status.transport}")
     finally:
         await session.cancel()
 
     status = session.status()
-    print(f"Após a limpeza: {status.state} / {status.transport}")
+    print(f"After cleanup {status.state} / {status.transport}")
 
 
 class _Parser(argparse.ArgumentParser):
