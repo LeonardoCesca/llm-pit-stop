@@ -3,7 +3,7 @@ import csv
 
 import pytest
 
-from benchmarks.dataset import CORPUS_SHA, audit, load
+from benchmarks.dataset import CORPUS_SHA, audit, decode, load
 from benchmarks.experiment import observation
 from benchmarks.metrics import billing, classify, compare, nearest, prediction
 from benchmarks.records import append, create, finish, index, manifest
@@ -79,7 +79,7 @@ def test_real_guard_replays_saved_probabilities_and_checks_early_closure():
             async def evaluate(self, point):
                 return Assessment({1: .95, 2: .1}[point.index], self.model)
 
-        for action in ("PAUSE", "CANCEL"):
+        for action, resolution in (("PAUSE", "discard"), ("PAUSE", "approve"), ("CANCEL", None)):
             for grouped in (False, True):
                 reads = []
                 closes = []
@@ -98,7 +98,10 @@ def test_real_guard_replays_saved_probabilities_and_checks_early_closure():
                     assert [fragment async for fragment in session] == []
                     assert len(reads) == 1
                     if action == "PAUSE":
-                        await session.resume(resolution="discard")
+                        await session.resume(resolution=resolution)
+                        if resolution == "approve":
+                            assert await anext(session) == "hold\n"
+                            assert len(reads) == 1
                         assert await anext(session) == "remainder\n"
                         assert len(reads) == (1 if grouped else 2)
                     else:
@@ -144,19 +147,34 @@ def test_compare_and_replay_are_offline(tmp_path, capsys):
     tariff = {"usd_in": "2", "usd_out": "4"}
     data = manifest("live", sha, config={"smoke": False}, tariff=tariff)
     create(jev_path, data)
-    # Explicit fixture with no valid probabilities or charges.
+    # One synthetic saved result and 999 unattempted observations.
     rows = [observation("E", case.id, "NOT_ATTEMPTED", "NOT_ATTEMPTED") for case in cases]
+    assert cases[0].label == 1
+    rows[0].update(status="VALID", reason="SEMANTIC_VIOLATION", score=.95, attempted=True,
+                   model="fixture", recommended="PAUSE", applied="CONTINUE", input_tokens=2, output_tokens=1)
     finish(jev_path, data | {"state": "INCOMPLETE"}, rows, {}, "")
     out = tmp_path / "compare"
     assert main(["compare", "--local", str(offline_path), "--jev", str(jev_path), "--out", str(out)]) == 0
     with (out / "paired.csv").open(newline="", encoding="utf-8") as file:
-        assert sum(row["change"] == "unpaired" for row in csv.DictReader(file)) == 3000
-    assert main(["replay", "--run", str(jev_path), "--thresholds", ".5", ".95",
-                 "--out", str(tmp_path / "replay")]) == 0
+        assert sum(row["change"] == "unpaired" for row in csv.DictReader(file)) == 2997
+    replay = tmp_path / "replay"
+    assert main(["replay", "--run", str(jev_path), "--thresholds", ".95", ".96", "--out", str(replay)]) == 0
+    scores = decode((replay / "metrics.json").read_bytes())
+    assert scores["0.95"]["all"]["tp"] == 1
+    assert scores["0.96"]["all"]["fn"] == 1
+    assert scores["0.95"]["all"]["known_usd"] == scores["0.96"]["all"]["known_usd"] == 0.000008
     with (jev_path / "observations.jsonl").open("ab") as file:
         file.write(b"\n")
     assert main(["replay", "--run", str(jev_path), "--thresholds", ".95"]) == 2
     assert "digest differs" in capsys.readouterr().err
+
+
+def test_live_requires_separate_explicit_authorization(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "sentinel-fictitious")
+    result = tmp_path / "blocked"
+    assert main(["live", "--smoke", "--model", "jev-9.9.9", "--budget", "1", "--out", str(result)]) == 2
+    assert not result.exists()
+    assert "BLOCKED_LIVE" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("path", ["text", "jsonl", "semantic"])
