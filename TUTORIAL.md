@@ -37,9 +37,11 @@ Após a limpeza: CANCELLED / CLOSED
 
 ### Experimente a interrupção automática na 0.2.0
 
-Instale um artefato local da 0.2.0 ou, quando a versão estiver disponível no PyPI, rode `python -m pip install llm-pit-stop==0.2.0` no mesmo ambiente virtual. Execute `python -m llm_pit_stop.guard_demo`. Na fonte de teste, o Guard lê três blocos e entrega dois registros. O terceiro viola a regra `AllowedValues`, então 47 blocos deixam de ser solicitados.
+Rode `python -m pip install llm-pit-stop==0.2.0` no mesmo ambiente virtual e execute `python -m llm_pit_stop.guard_demo`. Na fonte de teste, o Guard lê três blocos e entrega dois registros. O terceiro viola a regra `AllowedValues`, então 47 blocos deixam de ser solicitados.
 
-Para escolher o ponto de parada no seu código, veja os exemplos de `Guard.text`, `Guard.jsonl` e `wrap_adapter`. [Interrupção automática no README](https://github.com/LeonardoCesca/llm-pit-stop#3-interromper-automaticamente-o-stream)
+Para escolher o ponto de parada no seu código, veja os exemplos de `Guard.text`, `Guard.jsonl` e `wrap_adapter`. [Regras locais no README da 0.3.0](https://github.com/LeonardoCesca/llm-pit-stop/tree/feat/semantic-jev-0.3.0#local-rules-and-markers)
+
+Na versão candidata 0.3.0, `python -m llm_pit_stop demo-semantic --auto` compara a entrega em `shadow` e `enforce` usando probabilidades simuladas. A avaliação real com Jev usa o extra opcional e um orçamento separado. [Integração com Jev](https://github.com/LeonardoCesca/llm-pit-stop/tree/feat/semantic-jev-0.3.0#evaluate-with-jev)
 
 ## 2. Use a biblioteca no seu código
 
