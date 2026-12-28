@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- Benchmark labeled JSON and JSONL data from the CLI with local markers, saved scores or opt-in Jev. Export metrics, rescore offline and enforce an F1 floor.
+
 ## 0.3.0
 
 - Add `Guard.semantic` for async line and JSON Lines evaluation with a caller-owned decision engine.

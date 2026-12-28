@@ -4,13 +4,17 @@ Keep approved output from a streaming response and pause or stop at the first un
 
 ## Install and try it
 
-Install the current public release with `python -m pip install llm-pit-stop`. To try the 0.3.0 candidate from this checkout, run `python -m pip install .`. For a local wheel, run `python -m pip install ./llm_pit_stop-0.3.0-py3-none-any.whl` where you saved the file. Import the library as `llm_pit_stop`.
+Install the current public release with `python -m pip install llm-pit-stop`. To try the 0.4.0 candidate from this checkout, run `python -m pip install .`. For a local wheel, run `python -m pip install ./llm_pit_stop-0.4.0-py3-none-any.whl` where you saved the file. Import the library as `llm_pit_stop`.
 
 ```sh
 python -m llm_pit_stop demo-semantic --auto
 ```
 
 The 0.3.0 demo runs offline with synthetic probabilities. A literal match on “tomorrow” marks both “We cannot guarantee delivery tomorrow” and “We guarantee delivery tomorrow.” The simulated evaluator recommends a pause for the promise. Shadow mode delivers all four lines. Enforce mode pauses after reading the third line and delivers the fourth only after you discard the pending promise. The demo prints the exact text each consumer received, including when all four lines arrived in one block.
+
+## Benchmark your rules (0.4.0 checkout)
+
+Run `llm-pit-stop benchmark examples/dataset.json` after installing the checkout. Compare marker rules with synthetic scores offline. Use `--thresholds 0.75 0.9 0.95` to sweep cutoffs, `--out report.json` for per-case results and `--min-f1` for CI. Paid Jev evaluation requires explicit opt-in. See [dataset format, live budgets and offline rescoring](CLI_BENCHMARK.md).
 
 ## Evaluate with Jev
 
@@ -20,7 +24,7 @@ Install the optional HTTP client from this checkout.
 python -m pip install ".[jev]"
 ```
 
-When 0.3.0 is available on PyPI, use `python -m pip install "llm-pit-stop[jev]==0.3.0"`. Configure `TYPESAFE_API_KEY` and `TYPESAFE_MODEL` in the application environment. Use a versioned model ID enabled for your account. If you need to discover IDs, call `await engine.list_models()` explicitly inside the engine context. [TypeSafe models](https://docs.typesafe.ai/models)
+For the published 0.3.0 integration, use `python -m pip install "llm-pit-stop[jev]==0.3.0"`. Configure `TYPESAFE_API_KEY` and `TYPESAFE_MODEL` in the application environment. Use a versioned model ID enabled for your account. If you need to discover IDs, call `await engine.list_models()` explicitly inside the engine context. [TypeSafe models](https://docs.typesafe.ai/models)
 
 Both `shadow` and `enforce` send the current passage, reference and question to TypeSafe. Those calls may incur charges. Shadow mode changes the delivery policy while using the same evaluator request. As checked on December 27, 2026, TypeSafe lists a standard rate of US$0.042 per million input tokens, with output tokens free. Its `jev-1.16.0` introductory rate is US$0.021 per million input tokens through December 31, 2026 UTC. TypeSafe lists prepaid credits and no free or trial credits. [Current Jev pricing](https://help.typesafe.ai/articles/5187202169-how-much-does-jev-cost)
 

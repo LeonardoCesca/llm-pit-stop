@@ -9,3 +9,6 @@ include examples/semantic_corpus.json
 include examples/demo.py
 include examples/groq_usage.py
 include examples/token_reports.py
+include examples/dataset.json
+include examples/make_benchmark.py
+include CLI_BENCHMARK.md
