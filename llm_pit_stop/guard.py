@@ -5,12 +5,17 @@ import math
 from collections.abc import AsyncIterable, Awaitable, Callable, Iterable
 from contextlib import contextmanager
 from inspect import isawaitable
+from typing import TYPE_CHECKING
 
 from .contracts import Adapter
+from .decision import DecisionEngine, SemanticMode
 from .decoders import Decoder, JsonLinesDecoder
 from .guard_engine import GuardEvent, GuardReport, GuardState, RemoteCancel, _Engine, _READ, _STOP
 from .markers import TextDecoder
 from .rules import Action, Rule
+
+if TYPE_CHECKING:
+    from .semantic import SemanticEvent, SemanticGuard
 
 
 Chunk = str | bytes
@@ -74,6 +79,31 @@ class Guard:
             on_record=on_record, on_event=on_event,
         )
 
+    @classmethod
+    def semantic(
+        cls, *, engine: DecisionEngine, question: str, context: str = "",
+        model: str | None = None, checkpoint: str = "line", threshold: float = 0.95,
+        action: Action | str = Action.PAUSE, mode: SemanticMode | str = SemanticMode.SHADOW,
+        max_checks: int = 8, timeout_ms: int = 1500, max_unit_bytes: int = 16_384,
+        max_record_bytes: int = 65_536,
+        max_context_bytes: int = 8192, max_question_bytes: int = 2048,
+        max_buffer_bytes: int = 1_048_576, rules: Iterable[Rule] = (),
+        redact: Callable[[str, str], tuple[str, str]] | None = None,
+        on_decision: Callable[["SemanticEvent"], None] | None = None,
+        on_event: Callable[[GuardEvent], None] | None = None,
+    ) -> "SemanticGuard":
+        """Evaluate complete text units asynchronously before delivery."""
+        from .semantic import SemanticGuard
+
+        return SemanticGuard(
+            engine=engine, model=model, context=context, question=question, checkpoint=checkpoint,
+            threshold=threshold, action=action, mode=mode, max_checks=max_checks, timeout_ms=timeout_ms,
+            max_unit_bytes=max_unit_bytes, max_record_bytes=max_record_bytes,
+            max_context_bytes=max_context_bytes, max_question_bytes=max_question_bytes,
+            max_buffer_bytes=max_buffer_bytes,
+            rules=rules, redact=redact, on_decision=on_decision, on_event=on_event,
+        )
+
     def wrap(
         self, source: Iterable[Chunk] | AsyncIterable[Chunk], *,
         cancel_remote: RemoteHook | None = None, provider_output_tokens: UsageHook | None = None,
@@ -93,6 +123,19 @@ class Guard:
         if read_timeout is not None:
             raise ValueError("read_timeout requires an async source")
         return GuardSession(engine, source, cancel_remote, provider_output_tokens)
+
+    def awrap(
+        self, source: AsyncIterable[Chunk], *,
+        cancel_remote: RemoteHook | None = None, provider_output_tokens: UsageHook | None = None,
+        read_timeout: float | None = None, cleanup_timeout: float = 1.0,
+    ) -> "AsyncGuardSession":
+        """Wrap an asynchronous source explicitly."""
+        if not isinstance(source, AsyncIterable):
+            raise TypeError("awrap requires an async source")
+        return self.wrap(
+            source, cancel_remote=cancel_remote, provider_output_tokens=provider_output_tokens,
+            read_timeout=read_timeout, cleanup_timeout=cleanup_timeout,
+        )
 
     def wrap_adapter(
         self, adapter: Adapter, prompt: str, *,
@@ -258,7 +301,9 @@ class GuardSession(_Session):
 class AsyncGuardSession(_Session):
     """Pull-based async session with cancellation-safe terminal cleanup."""
 
-    def __init__(self, engine, source, remote, usage, read_timeout, cleanup_timeout):
+    def __init__(
+        self, engine, source, remote, usage, read_timeout, cleanup_timeout, *, before_delivery=None
+    ):
         super().__init__(engine, remote, usage)
         self._iterator = aiter(source)
         self._adapter_source = isinstance(source, _AdapterSource)
@@ -266,6 +311,7 @@ class AsyncGuardSession(_Session):
         self._read_timeout = read_timeout
         self._cleanup_timeout = cleanup_timeout
         self._cleanup_task: asyncio.Task | None = None
+        self._before_delivery = before_delivery
 
     def __aiter__(self):
         return self
@@ -285,6 +331,8 @@ class AsyncGuardSession(_Session):
                         self._engine.error("TRANSPORT_ERROR", keep_partial=True)
                     else:
                         self._engine.feed(chunk)
+                if self._before_delivery is not None:
+                    output = await self._before_delivery(output)
                 if self._engine.terminal:
                     await self._cleanup()
                 if output is _STOP:
@@ -292,13 +340,20 @@ class AsyncGuardSession(_Session):
                 return output
             except asyncio.CancelledError:
                 self._engine.cancel("EXTERNAL_CANCEL")
-                await self._cleanup()
+                await self._cleanup_after_cancel()
                 raise
 
     async def _cleanup(self) -> None:
         if self._cleanup_task is None:
             self._cleanup_task = asyncio.create_task(self._close_transport())
         await asyncio.shield(self._cleanup_task)
+
+    async def _cleanup_after_cancel(self) -> None:
+        while self._cleanup_task is None or not self._cleanup_task.done():
+            try:
+                await self._cleanup()
+            except asyncio.CancelledError:
+                continue
 
     async def _close_transport(self) -> None:
         if self._remote is not None and self._engine.state is not GuardState.COMPLETED:
@@ -331,7 +386,7 @@ class AsyncGuardSession(_Session):
             try:
                 await self._cleanup()
             except asyncio.CancelledError:
-                await self._cleanup()
+                await self._cleanup_after_cancel()
                 raise
 
     aclose = cancel
