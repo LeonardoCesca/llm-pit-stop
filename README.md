@@ -4,7 +4,7 @@ Keep approved output from a streaming response and pause or stop at the first un
 
 ## Install and try it
 
-Install the current public release with `python -m pip install llm-pit-stop`. To try the 0.4.0 candidate from this checkout, run `python -m pip install .`. For a local wheel, run `python -m pip install ./llm_pit_stop-0.4.0-py3-none-any.whl` where you saved the file. Import the library as `llm_pit_stop`.
+Install the current public release with `python -m pip install llm-pit-stop`. To try the 0.4.1 candidate from this checkout, run `python -m pip install .`. For a local wheel, run `python -m pip install ./llm_pit_stop-0.4.1-py3-none-any.whl` where you saved the file. Import the library as `llm_pit_stop`.
 
 ```sh
 python -m llm_pit_stop demo-semantic --auto
@@ -12,7 +12,33 @@ python -m llm_pit_stop demo-semantic --auto
 
 The semantic demo runs offline with synthetic probabilities. A literal match on “tomorrow” marks both “We cannot guarantee delivery tomorrow” and “We guarantee delivery tomorrow.” The simulated evaluator recommends a pause for the promise. Shadow mode delivers all four lines. Enforce mode pauses after reading the third line and delivers the fourth only after you discard the pending promise. The demo prints the exact text each consumer received, including when all four lines arrived in one block.
 
-## Benchmark your rules (0.4.0 checkout)
+## Record & Replay
+
+Capture one response and test multiple policies against exactly the same chunks, even when a stop marker spans two chunks.
+
+```python
+from llm_pit_stop import Guard, Recording
+
+recording = Recording.capture(iter(["Order 42", " | approved [EN", "D] extra"]))
+for marker in (" |", "[END]"):
+    session = Guard.text(stop_at=marker).wrap(recording.replay())
+    print("".join(session))  # Order 42, then Order 42 | approved
+```
+
+Use `recording.save("response.json")` and `Recording.load("response.json")` across processes. Saving requires a new path. Replay is instant by default. Use `speed=1` for original timing or `speed=2` for double speed. For async streams use `await Recording.acapture(stream)` and iterate over `recording.areplay()` with `async for`.
+
+Capture consumes the source once. The caller owns its cleanup. To capture during a manual session, use `Breakpoint(adapter, record=True)` and call `session.recording()` after the session reaches a terminal state. Check `recording.partial` before comparing results. Only captured text can be replayed. Empty chunks are skipped. Capture defaults to 1 MiB of UTF-8 text, with a limit of 250,000 chunks.
+
+```sh
+llm-pit-stop demo-replay
+echo "Order 42 | approved [END] extra" | llm-pit-stop record response.json
+llm-pit-stop replay response.json --speed 2 --stop-at "[END]" --show-text
+llm-pit-stop replay response.json --debug
+```
+
+The CLI records stdin by line. Use the Python API to preserve provider chunk boundaries. Debug mode displays text and accepts N (next), B (back), R (restart) and Q (quit). Recordings contain plaintext, including content a subsequent rule might block. Keep sensitive files out of source control. Local replay never calls the generator. Attaching a live evaluator such as Jev can still incur charges.
+
+## Benchmark your rules
 
 Evaluate a Python function with `Benchmark.run(dataset, rule)`. Save progress using `--checkpoint`, continue with `--resume`, and compare completed reports offline with `llm-pit-stop benchmark-compare before.json after.json`. Live runs checkpoint automatically. Interrupted requests are skipped unless you explicitly opt into retrying them.
 

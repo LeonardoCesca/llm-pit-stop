@@ -3,6 +3,7 @@
 import asyncio
 import math
 
+from .recording import Recording, _Recorder
 from .contracts import (
     Adapter,
     FailureReason,
@@ -20,12 +21,19 @@ class Breakpoint:
         *,
         max_response_bytes: int = 1024 * 1024,
         cancel_timeout: float = 1.0,
+        record: bool = False,
     ) -> None:
         if type(max_response_bytes) is not int or max_response_bytes <= 0:
             raise ValueError("max_response_bytes must be a positive integer")
         if not math.isfinite(cancel_timeout) or cancel_timeout < 0:
             raise ValueError("cancel_timeout must be finite and non-negative")
 
+        if type(record) is not bool:
+            raise TypeError("record must be a boolean")
+        self._record = record
+        self._recorder: _Recorder | None = None
+        self._snapshot: Recording | None = None
+        self._finished = asyncio.Event()
         self._adapter = adapter
         self._max_response_bytes = max_response_bytes
         self._cancel_timeout = cancel_timeout
@@ -40,8 +48,29 @@ class Breakpoint:
     async def start(self, prompt: str) -> None:
         if self._state is not SessionState.READY:
             raise RuntimeError("start requires a READY session")
+        if self._record:
+            self._recorder = _Recorder(self._max_response_bytes)
         self._state = SessionState.RUNNING
         self._worker = asyncio.create_task(self._capture(prompt))
+
+    async def wait(self) -> SessionStatus:
+        """Wait for capture to stop. Cleanup can still be pending."""
+        if self._state is SessionState.READY:
+            raise RuntimeError("start the session first")
+        await self._finished.wait()
+        return self.status()
+
+    def recording(self) -> Recording:
+        if self._snapshot is None:
+            raise RuntimeError("use record=True and wait for capture to stop")
+        return self._snapshot
+
+    def _finish(self, state: SessionState) -> None:
+        self._state = state
+        if self._recorder is not None:
+            self._snapshot = self._recorder.snapshot(state, self._failure)
+            self._recorder = None
+        self._finished.set()
 
     async def pause(self) -> None:
         if self._state is SessionState.READY:
@@ -53,7 +82,7 @@ class Breakpoint:
         if self._state is SessionState.RUNNING:
             self._stop_capture(SessionState.CANCELLED)
         elif self._state in (SessionState.READY, SessionState.PAUSED):
-            self._state = SessionState.CANCELLED
+            self._finish(SessionState.CANCELLED)
 
         pending = self._cleanup or self._worker
         if pending is not None and not pending.done():
@@ -74,7 +103,7 @@ class Breakpoint:
         )
 
     def _stop_capture(self, state: SessionState) -> None:
-        self._state = state
+        self._finish(state)
         assert self._worker is not None
         self._worker.cancel()
         if self._transport is not TransportState.NOT_OPENED:
@@ -107,7 +136,7 @@ class Breakpoint:
                 # A buffered iterator can yield without letting other tasks run.
                 await asyncio.sleep(0)
             if self._state is SessionState.RUNNING:
-                self._state = SessionState.COMPLETED
+                self._finish(SessionState.COMPLETED)
         except (Exception, asyncio.CancelledError):
             if self._state is SessionState.RUNNING:
                 self._fail(FailureReason.PROVIDER_ERROR)
@@ -133,11 +162,17 @@ class Breakpoint:
         if len(encoded) > remaining:
             self._fail(FailureReason.BUFFER_LIMIT)
             return
+        if self._recorder is not None:
+            try:
+                self._recorder.append(fragment)
+            except BufferError:
+                self._fail(FailureReason.BUFFER_LIMIT)
+                return
         self._buffer.extend(encoded)
 
     def _fail(self, reason: FailureReason) -> None:
         self._failure = reason
-        self._state = SessionState.FAILED
+        self._finish(SessionState.FAILED)
 
     async def _close(self, worker: asyncio.Task[None]) -> None:
         # Async generators and SDK streams may reject closing during a read.

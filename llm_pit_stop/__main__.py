@@ -57,7 +57,11 @@ def cli(argv: list[str] | None = None) -> int:
     semantic.add_argument("--model", help="Pinned TypeSafe model identifier for --live.")
     from . import benchmark
     benchmark.configure(commands)
+    from . import replay_cli
+    replay_cli.configure(commands)
     options = parser.parse_args(args)
+    if options.command in ("record", "replay", "demo-replay"):
+        return replay_cli.run(options)
     if options.command == "benchmark-compare":
         return benchmark.compare_cli(options)
     if options.command == "benchmark":

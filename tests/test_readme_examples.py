@@ -45,7 +45,7 @@ def test_readme_examples_execute_verbatim(monkeypatch, capsys):
     monkeypatch.setenv("LLM_PIT_STOP_LIVE_MODEL", "synthetic/model")
     monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(acompletion=mocked_completion))
     snippets = _snippets()
-    assert len(snippets) == 6
+    assert len(snippets) == 7
     for index, snippet in enumerate(snippets):
         globals_ = {"__name__": "__main__"}
         exec(compile(snippet, f"README.md example {index + 1}", "exec"), globals_)
