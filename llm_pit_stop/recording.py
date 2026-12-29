@@ -8,6 +8,7 @@ from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .otel import Telemetry, operation
 from ._benchmark_storage import export_target
 from .contracts import FailureReason, SessionState
 from .decoders import _object
@@ -64,22 +65,36 @@ class Recording:
 
     @classmethod
     def capture(
-        cls, source: Iterable[str], *, max_bytes: int = 1024 * 1024
+        cls,
+        source: Iterable[str],
+        *,
+        max_bytes: int = 1024 * 1024,
+        telemetry: Telemetry | None = None,
     ) -> "Recording":
         """Consume a caller-owned iterable once. Propagate source errors."""
-        rec = _Recorder(max_bytes)
-        for chunk in source:
-            rec.append(chunk)
-        return rec.snapshot()
+        with operation(telemetry, "record") as obs:
+            rec = _Recorder(max_bytes)
+            for chunk in source:
+                rec.append(chunk)
+            if obs is not None:
+                obs.measure("recording.size", max_bytes - rec.remaining)
+            return rec.snapshot()
 
     @classmethod
     async def acapture(
-        cls, source: AsyncIterable[str], *, max_bytes: int = 1024 * 1024
+        cls,
+        source: AsyncIterable[str],
+        *,
+        max_bytes: int = 1024 * 1024,
+        telemetry: Telemetry | None = None,
     ) -> "Recording":
-        rec = _Recorder(max_bytes)
-        async for chunk in source:
-            rec.append(chunk)
-        return rec.snapshot()
+        with operation(telemetry, "record") as obs:
+            rec = _Recorder(max_bytes)
+            async for chunk in source:
+                rec.append(chunk)
+            if obs is not None:
+                obs.measure("recording.size", max_bytes - rec.remaining)
+            return rec.snapshot()
 
     @property
     def partial(self) -> bool:
@@ -135,26 +150,32 @@ class Recording:
             )
             yield wait, chunk
 
-    def replay(self, *, speed: float | None = None) -> Iterator[str]:
+    def replay(
+        self, *, speed: float | None = None, telemetry: Telemetry | None = None
+    ) -> Iterator[str]:
         """A fresh synchronous cursor. None is instant. 1.0 uses original offsets."""
         _speed(speed)
 
         def play():
-            for delay, chunk in self._schedule(speed):
-                if delay > 0:
-                    time.sleep(delay)
-                yield chunk
+            with operation(telemetry, "replay"):
+                for delay, chunk in self._schedule(speed):
+                    if delay > 0:
+                        time.sleep(delay)
+                    yield chunk
 
         return play()
 
-    def areplay(self, *, speed: float | None = None) -> AsyncIterator[str]:
+    def areplay(
+        self, *, speed: float | None = None, telemetry: Telemetry | None = None
+    ) -> AsyncIterator[str]:
         """A fresh asynchronous cursor with cancellable waits."""
         _speed(speed)
 
         async def play():
-            for delay, chunk in self._schedule(speed):
-                await asyncio.sleep(max(0.0, delay))
-                yield chunk
+            with operation(telemetry, "replay"):
+                for delay, chunk in self._schedule(speed):
+                    await asyncio.sleep(max(0.0, delay))
+                    yield chunk
 
         return play()
 

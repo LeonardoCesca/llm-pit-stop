@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+from .otel import Telemetry, operation
 from ._benchmark_storage import export_target, journal
 from .decoders import _nonfinite, _object
 from .guard import Guard
@@ -616,6 +617,7 @@ class Benchmark:
         resume: str | Path | None = None,
         retry_uncertain: bool = False,
         min_f1: float | None = None,
+        telemetry: Telemetry | None = None,
     ) -> dict:
         """Return a report dict. Change rule_id whenever a checkpointed rule changes."""
         from argparse import Namespace
@@ -650,10 +652,14 @@ class Benchmark:
         )
         if not args.thresholds:
             raise ValueError("At least one threshold is required")
-        rows, digest = load(args)
-        with export_target(args.out) as publish:
-            report = build(args, rows, digest)
-            publish(report)
+        with operation(telemetry, "benchmark.run", method="run") as obs:
+            rows, digest = load(args)
+            with export_target(args.out) as publish:
+                report = build(args, rows, digest)
+                publish(report)
+            if obs is not None:
+                obs.measure("benchmark.cases", report["n"])
+                obs.finish(report["status"])
         return report
 
     @staticmethod
@@ -664,24 +670,26 @@ class Benchmark:
         before_engine: str | None = None,
         after_engine: str | None = None,
         threshold: float = 0.95,
+        telemetry: Telemetry | None = None,
     ) -> dict:
         """Recompute both sides at a shared cutoff without invoking any provider."""
-        try:
-            return _comparison(
-                before,
-                after,
-                before_engine=before_engine,
-                after_engine=after_engine,
-                threshold=threshold,
-            )
-        except (
-            KeyError,
-            TypeError,
-            AttributeError,
-            IndexError,
-            OverflowError,
-        ) as error:
-            raise ValueError("Invalid benchmark report") from error
+        with operation(telemetry, "benchmark.compare", method="compare"):
+            try:
+                return _comparison(
+                    before,
+                    after,
+                    before_engine=before_engine,
+                    after_engine=after_engine,
+                    threshold=threshold,
+                )
+            except (
+                KeyError,
+                TypeError,
+                AttributeError,
+                IndexError,
+                OverflowError,
+            ) as error:
+                raise ValueError("Invalid benchmark report") from error
 
 
 def compare_cli(args):
