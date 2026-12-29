@@ -3,3 +3,7 @@
 __pycache__/
 build/
 dist/
+
+# Local benchmark checkpoints and SQLite recovery files
+*.sqlite3
+*.sqlite3-*

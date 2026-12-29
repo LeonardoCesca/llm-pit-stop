@@ -14,6 +14,8 @@ The 0.3.0 demo runs offline with synthetic probabilities. A literal match on “
 
 ## Benchmark your rules (0.4.0 checkout)
 
+Evaluate a Python function with `Benchmark.run(dataset, rule)`. Save progress using `--checkpoint`, continue with `--resume`, and compare completed reports offline with `llm-pit-stop benchmark-compare before.json after.json`. Live runs checkpoint automatically. Interrupted requests are skipped unless you explicitly opt into retrying them.
+
 Run `llm-pit-stop benchmark examples/dataset.json` after installing the checkout. Compare marker rules with synthetic scores offline. Use `--thresholds 0.75 0.9 0.95` to sweep cutoffs, `--out report.json` for per-case results and `--min-f1` for CI. Paid Jev evaluation requires explicit opt-in. See [dataset format, live budgets and offline rescoring](CLI_BENCHMARK.md).
 
 ## Evaluate with Jev
