@@ -176,3 +176,25 @@ def test_async_remote_cleanup_contract(mode, expected):
         assert events.count("remote") == (0 if mode == "unsupported" else 1)
 
     asyncio.run(scenario())
+
+
+def test_concurrent_independent_async_steps_reopen(tmp_path):
+    journal = run(tmp_path)
+    calls = []
+    async def work(index, key):
+        calls.append(index)
+        await asyncio.sleep(0)
+        return {"i": index}
+
+    async def batch(active):
+        return await asyncio.gather(*(
+            active.astep(str(i), lambda key, i=i: work(i, key), input=i)
+            for i in range(100)
+        ))
+
+    expected = [{"i": i} for i in range(100)]
+    assert asyncio.run(batch(journal)) == expected
+    assert sorted(calls) == list(range(100))
+    assert asyncio.run(batch(run(tmp_path))) == expected
+    assert len(calls) == 100
+    assert len(journal.history()) == 100
