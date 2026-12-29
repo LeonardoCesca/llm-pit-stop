@@ -5,11 +5,13 @@ import hashlib
 import json
 import math
 import os
+import sqlite3
 import sys
 import time
 from pathlib import Path
 
 from .guard import Guard
+from ._benchmark_storage import export_target, journal
 from .decoders import _nonfinite, _object
 from .providers.jev import JevEngine
 
@@ -34,6 +36,18 @@ def configure(commands):
         "--live",
         action="store_true",
         help="Send each passage to Jev, may incur charges.",
+    )
+    storage = p.add_mutually_exclusive_group()
+    storage.add_argument(
+        "--checkpoint", type=Path, help="New private SQLite checkpoint."
+    )
+    storage.add_argument(
+        "--resume", type=Path, help="Resume from an existing checkpoint."
+    )
+    p.add_argument(
+        "--retry-uncertain",
+        action="store_true",
+        help="Allow another attempt for interrupted or failed cases. May incur charges.",
     )
     p.add_argument("--model")
     p.add_argument("--budget", type=int, help="Maximum number of paid requests.")
@@ -69,11 +83,13 @@ def load(args):
         v is not None for v in (args.model, args.budget, args.usd_in, args.usd_out)
     ):
         raise ValueError
+    if args.retry_uncertain and not args.resume:
+        raise ValueError
     if args.live:
         if (
             not args.model
             or not args.budget
-            or args.budget < len(rows)
+            or args.budget < 0
             or not os.getenv("TYPESAFE_API_KEY")
             or any(
                 v is None or not math.isfinite(v) or v < 0
@@ -82,6 +98,7 @@ def load(args):
         ):
             raise ValueError
     ids = set()
+    args.guards = []
     local = bool(args.stop_at) or any("markers" in r for r in rows)
     if args.reuse:
         if args.live or any("score" in r for r in rows):
@@ -99,7 +116,9 @@ def load(args):
     cached = any("score" in r for r in rows)
     if (args.word or args.ignore_case) and not local:
         raise ValueError
-    if not (local or cached or args.live) or (args.live and cached):
+    if not (local or cached or args.live or getattr(args, "rule", None)) or (
+        args.live and cached
+    ):
         raise ValueError
     for i, r in enumerate(rows, 1):
         key = r.get("id", str(i))
@@ -110,7 +129,7 @@ def load(args):
             raise ValueError
         if cached and not unit(r.get("score")):
             raise ValueError
-        if local or args.live:
+        if local or args.live or getattr(args, "rule", None):
             s = r.get("text")
             if not isinstance(s, str) or not s.strip() or len(s.encode()) > 16384:
                 raise ValueError
@@ -122,10 +141,12 @@ def load(args):
                 or not all(isinstance(m, str) and m for m in marks)
             ):
                 raise ValueError
-            r["_guard"] = Guard.text(
-                stop_at=marks,
-                match="word" if args.word else "literal",
-                ignore_case=args.ignore_case,
+            args.guards.append(
+                Guard.text(
+                    stop_at=marks,
+                    match="word" if args.word else "literal",
+                    ignore_case=args.ignore_case,
+                )
             )
         if args.live:
             q = r.get("question")
@@ -175,11 +196,14 @@ def summarize(labels, values, thresholds):
     )
 
 
-def local_run(rows):
+def local_run(rows, guards, log=None):
     values = []
-    for row in rows:
+    for i, (row, guard) in enumerate(zip(rows, guards, strict=True)):
+        if log and log.latest.get(i) is not None:
+            values.append(log.latest[i])
+            continue
         start = time.perf_counter_ns()
-        session = row["_guard"].wrap([row["text"]])
+        session = guard.wrap([row["text"]])
         for _ in session:
             pass
         elapsed = (time.perf_counter_ns() - start) / 1e6
@@ -188,6 +212,8 @@ def local_run(rows):
         values.append(
             dict(score=int(session.report.reason == "STOP_MARKER"), ms=elapsed)
         )
+        if log:
+            log.finish(i, log.reserve(i), values[-1])
     return values
 
 
@@ -224,21 +250,69 @@ async def evaluate(engine, row):
     )
 
 
-async def live_run(args, rows):
+def pending(log, count, retry):
+    result = []
+    for i in range(count):
+        if i not in log.latest:
+            result.append(i)
+        elif log.latest[i] is None or log.latest[i]["score"] is None:
+            if retry:
+                result.append(i)
+    return result
+
+
+def observations(log, count):
     values = []
-    async with JevEngine(
-        api_key=os.environ["TYPESAFE_API_KEY"], model=args.model, timeout_ms=3000
-    ) as engine:
-        for row in rows:
-            v = await evaluate(engine, row)
-            values.append(v)
-            if v["score"] is None or v["model"] != args.model:
+    for i in range(count):
+        if i not in log.latest:
+            values.append(dict(score=None, ms=None, reason="NOT_ATTEMPTED"))
+        elif log.latest[i] is None:
+            values.append(dict(score=None, ms=None, reason="UNCERTAIN"))
+        else:
+            values.append(log.latest[i])
+    return values
+
+
+async def live_run(args, rows, log):
+    indices = pending(log, len(rows), args.retry_uncertain)
+    if len(indices) > args.budget:
+        raise ValueError("Insufficient budget")
+    if indices:
+        async with JevEngine(
+            api_key=os.environ["TYPESAFE_API_KEY"], model=args.model, timeout_ms=3000
+        ) as engine:
+            for i in indices:
+                ticket = log.reserve(i)
+                v = await evaluate(engine, rows[i])
                 if v["model"] and v["model"] != args.model:
                     v.update(score=None, reason="MODEL_MISMATCH")
-                break
-    while len(values) < len(rows):
-        values.append(dict(score=None, ms=None, reason="NOT_ATTEMPTED"))
-    return values
+                log.finish(i, ticket, v)
+                if v["score"] is None:
+                    break
+    return observations(log, len(rows))
+
+
+def checkpoint(args, digest):
+    path = args.resume or args.checkpoint
+    kind = (
+        "jev" if args.live else "python" if getattr(args, "rule", None) else "markers"
+    )
+    if args.live and path is None:
+        path = Path(str(args.out or args.dataset) + ".sqlite3")
+    if path and args.out and Path(path).resolve() == Path(args.out).resolve():
+        raise ValueError
+    identity = dict(schema=1, dataset=digest, engine=kind)
+    if args.live:
+        identity.update(model=args.model, usd_in=args.usd_in, usd_out=args.usd_out)
+    elif kind == "python":
+        identity.update(rule=args.rule_id)
+    else:
+        identity.update(
+            markers=hashlib.sha256(json.dumps(args.stop_at).encode()).hexdigest(),
+            word=args.word,
+            ignore_case=args.ignore_case,
+        )
+    return journal(path, bool(args.resume), identity)
 
 
 def build(args, rows, digest):
@@ -253,16 +327,32 @@ def build(args, rows, digest):
     )
     engines = report["engines"]
     thresholds = sorted(set(args.thresholds))
-    if "_guard" in rows[0]:
+    if args.guards:
         report["markers_sha256"] = (
             hashlib.sha256(json.dumps(args.stop_at).encode()).hexdigest()
             if args.stop_at
             else digest
         )
-        engines["markers"] = summarize(labels, local_run(rows), [1.0])
+        if (
+            (args.resume or args.checkpoint)
+            and not args.live
+            and not getattr(args, "rule", None)
+        ):
+            with checkpoint(args, digest) as log:
+                marker_values = local_run(rows, args.guards, log)
+        else:
+            marker_values = local_run(rows, args.guards)
+        engines["markers"] = summarize(labels, marker_values, [1.0])
         engines["markers"].update(
             api_cost_usd=0, word=args.word, ignore_case=args.ignore_case
         )
+    if (
+        not args.guards
+        and not args.live
+        and not getattr(args, "rule", None)
+        and (args.resume or args.checkpoint)
+    ):
+        raise ValueError
     if "score" in rows[0]:
         engines["saved"] = summarize(
             labels, [dict(score=r["score"], ms=None) for r in rows], thresholds
@@ -270,10 +360,23 @@ def build(args, rows, digest):
     if args.live:
         import httpx  # noqa: F401 - check optional dependency before creating the engine
 
-        vals = asyncio.run(live_run(args, rows))
+        if not args.resume and args.budget < len(rows):
+            raise ValueError
+        with checkpoint(args, digest) as log:
+            vals = asyncio.run(live_run(args, rows, log))
+            report.update(
+                attempts=log.attempts, new_attempts=log.attempts - log.previous
+            )
+            uncertain = log.uncertain
+            usage = [
+                json.loads(payload)
+                for (payload,) in log.db.execute(
+                    "SELECT result FROM attempts WHERE result IS NOT NULL"
+                )
+            ]
         summary = summarize(labels, vals, thresholds)
-        tokens_in = sum(v.get("input_tokens") or 0 for v in vals)
-        tokens_out = sum(v.get("output_tokens") or 0 for v in vals)
+        tokens_in = sum(v.get("input_tokens") or 0 for v in usage)
+        tokens_out = sum(v.get("output_tokens") or 0 for v in usage)
         summary.update(
             model=args.model,
             input_tokens=tokens_in,
@@ -281,7 +384,8 @@ def build(args, rows, digest):
             usd_in=args.usd_in,
             usd_out=args.usd_out,
             known_cost_usd=(tokens_in * args.usd_in + tokens_out * args.usd_out) / 1e6,
-            cost_complete=all(
+            cost_complete=not uncertain
+            and all(
                 v.get("input_tokens") is not None and v.get("output_tokens") is not None
                 for v in vals
             ),
@@ -341,16 +445,24 @@ def display(report):
 def run(args):
     try:
         rows, digest = load(args)
-        if args.out:
-            with args.out.open("x", encoding="utf-8") as out:
-                report = build(args, rows, digest)
-                json.dump(report, out, allow_nan=False)
-        else:
+        with export_target(args.out) as publish:
             report = build(args, rows, digest)
+            publish(report)
         display(report)
         return int(report["status"] != "PASS")
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        print(
+            "Interrupted. Resume with --resume PATH if checkpointed.", file=sys.stderr
+        )
+        return 130
+    except sqlite3.Error:
+        print("Checkpoint locked, damaged or unavailable.", file=sys.stderr)
+        return 2
     except FileExistsError:
-        print("Output already exists. Choose a new path.", file=sys.stderr)
+        print(
+            "Output or checkpoint exists. Choose a new output or use --resume PATH.",
+            file=sys.stderr,
+        )
     except (ModuleNotFoundError, ImportError):
         print("Install llm-pit-stop[jev] for live evaluation.", file=sys.stderr)
     except (
