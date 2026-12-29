@@ -10,7 +10,7 @@ Install the current public release with `python -m pip install llm-pit-stop`. To
 python -m llm_pit_stop demo-semantic --auto
 ```
 
-The 0.3.0 demo runs offline with synthetic probabilities. A literal match on “tomorrow” marks both “We cannot guarantee delivery tomorrow” and “We guarantee delivery tomorrow.” The simulated evaluator recommends a pause for the promise. Shadow mode delivers all four lines. Enforce mode pauses after reading the third line and delivers the fourth only after you discard the pending promise. The demo prints the exact text each consumer received, including when all four lines arrived in one block.
+The semantic demo runs offline with synthetic probabilities. A literal match on “tomorrow” marks both “We cannot guarantee delivery tomorrow” and “We guarantee delivery tomorrow.” The simulated evaluator recommends a pause for the promise. Shadow mode delivers all four lines. Enforce mode pauses after reading the third line and delivers the fourth only after you discard the pending promise. The demo prints the exact text each consumer received, including when all four lines arrived in one block.
 
 ## Benchmark your rules (0.4.0 checkout)
 
@@ -26,7 +26,7 @@ Install the optional HTTP client from this checkout.
 python -m pip install ".[jev]"
 ```
 
-For the published 0.3.0 integration, use `python -m pip install "llm-pit-stop[jev]==0.3.0"`. Configure `TYPESAFE_API_KEY` and `TYPESAFE_MODEL` in the application environment. Use a versioned model ID enabled for your account. If you need to discover IDs, call `await engine.list_models()` explicitly inside the engine context. [TypeSafe models](https://docs.typesafe.ai/models)
+For the current public release with Jev support, use `python -m pip install "llm-pit-stop[jev]"`. Configure `TYPESAFE_API_KEY` and `TYPESAFE_MODEL` in the application environment. Use a versioned model ID enabled for your account. If you need to discover IDs, call `await engine.list_models()` explicitly inside the engine context. [TypeSafe models](https://docs.typesafe.ai/models)
 
 Both `shadow` and `enforce` send the current passage, reference and question to TypeSafe. Those calls may incur charges. Shadow mode changes the delivery policy while using the same evaluator request. As checked on December 27, 2026, TypeSafe lists a standard rate of US$0.042 per million input tokens, with output tokens free. Its `jev-1.16.0` introductory rate is US$0.021 per million input tokens through December 31, 2026 UTC. TypeSafe lists prepaid credits and no free or trial credits. [Current Jev pricing](https://help.typesafe.ai/articles/5187202169-how-much-does-jev-cost)
 
@@ -133,7 +133,7 @@ With the extra installed, the following command authorizes exactly one synthetic
 python -m llm_pit_stop demo-semantic --live --model jev-1.16.0 --budget 1
 ```
 
-The smoke checks the response format, returned model ID and usage fields. Model utility is a separate measurement. The versioned English and Portuguese corpus and evaluator report how to run and interpret the comparison. [Semantic evaluation](https://github.com/LeonardoCesca/llm-pit-stop/blob/feat/semantic-jev-0.3.0/SEMANTIC_EVALUATION.md)
+The smoke checks the response format, returned model ID and usage fields. Model utility is a separate measurement. The versioned English and Portuguese corpus and evaluator report how to run and interpret the comparison. [Semantic evaluation](https://github.com/LeonardoCesca/llm-pit-stop/blob/master/SEMANTIC_EVALUATION.md)
 
 ## Local rules and markers
 
@@ -180,7 +180,7 @@ Set `history_bytes` to keep a bounded approved prefix in `session.history`, or p
 python -m llm_pit_stop.guard_demo
 ```
 
-This 0.2-compatible demo reads three of 50 blocks while delivering two records. It also shows the grouped case, where all 50 records arrive in one block and only two are delivered. [Benchmark](https://github.com/LeonardoCesca/llm-pit-stop/blob/feat/semantic-jev-0.3.0/BENCHMARK.md)
+This 0.2-compatible demo reads three of 50 blocks while delivering two records. It also shows the grouped case, where all 50 records arrive in one block and only two are delivered. [Benchmark](https://github.com/LeonardoCesca/llm-pit-stop/blob/master/BENCHMARK.md)
 
 ## Manual pause and migration
 
