@@ -198,3 +198,97 @@ def test_concurrent_independent_async_steps_reopen(tmp_path):
     assert asyncio.run(batch(run(tmp_path))) == expected
     assert len(calls) == 100
     assert len(journal.history()) == 100
+
+
+def test_replay_under_unrelated_writer_reservation(tmp_path):
+    journal = run(tmp_path)
+    assert journal.step("already-done", lambda _: {"value": 42}, input=1) == {"value": 42}
+    # A RESERVED lock permits readers, but not another BEGIN IMMEDIATE.
+    with sqlite3.connect(journal.path, isolation_level=None) as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            assert journal.step("already-done", lambda _: pytest.fail("duplicate"),
+                                input=1) == {"value": 42}
+            with pytest.raises(CheckpointConflict):
+                journal.step("already-done", lambda _: pytest.fail("duplicate"), input=2)
+            async def verify():
+                async def callback(_):
+                    pytest.fail("duplicate")
+                assert await journal.astep("already-done", callback, input=1) == {"value": 42}
+            asyncio.run(verify())
+        finally:
+            db.rollback()
+    assert len(journal.history()) == 1
+
+
+def test_async_direct_executor_preserves_context(tmp_path, monkeypatch):
+    from contextvars import ContextVar
+
+    journal = run(tmp_path)
+    marker = ContextVar("request_marker", default=None)
+    original_claim, original_finish = journal._claim, journal._finish
+    observed = []
+
+    def claim(*args):
+        observed.append(marker.get())
+        return original_claim(*args)
+
+    def finish(*args):
+        observed.append(marker.get())
+        return original_finish(*args)
+
+    monkeypatch.setattr(journal, "_claim", claim)
+    monkeypatch.setattr(journal, "_finish", finish)
+
+    async def scenario():
+        token = marker.set("request-a")
+        try:
+            async def callback(_):
+                assert marker.get() == "request-a"
+                return 42
+            assert await journal.astep("context", callback) == 42
+        finally:
+            marker.reset(token)
+
+    asyncio.run(scenario())
+    assert observed == ["request-a", "request-a"]
+
+
+def test_cancel_queued_claim_does_not_reserve_or_block_other_database(tmp_path, monkeypatch):
+    journal = run(tmp_path)
+    # Distinct AgentRun objects targeting the same DB share one loop-local gate.
+    other = AgentRun(journal.path, run_id="other", workflow_version="1")
+    independent = AgentRun(tmp_path / "independent.db", run_id="another", workflow_version="1")
+    entered, release = threading.Event(), threading.Event()
+    original = journal._claim
+
+    def hold_claim(*args):
+        entered.set()
+        if not release.wait(5):
+            raise RuntimeError("test claim not released")
+        return original(*args)
+
+    monkeypatch.setattr(journal, "_claim", hold_claim)
+
+    async def callback(_):
+        return 42
+
+    async def scenario():
+        first = asyncio.create_task(journal.astep("first", callback))
+        try:
+            assert await asyncio.wait_for(asyncio.to_thread(entered.wait, 2), 3)
+            queued = asyncio.create_task(other.astep("cancelled", callback))
+            await asyncio.sleep(0)
+            queued.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(queued, 1)
+            assert not other.status()
+            # Same-loop work in another database does not wait for this gate.
+            assert await asyncio.wait_for(independent.astep("work", callback), 2) == 42
+        finally:
+            release.set()
+        assert await asyncio.wait_for(first, 5) == 42
+        assert await other.astep("next", callback) == 42
+        assert [s["step_id"] for s in other.status()] == ["next"]
+
+    asyncio.run(scenario())
