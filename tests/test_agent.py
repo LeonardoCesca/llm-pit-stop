@@ -105,7 +105,7 @@ def test_json_contract_and_no_input_storage(tmp_path):
     assert r.status() == []
     with pytest.raises(TypeError):
         r.step("bad-output", lambda key: object())
-    assert r.status()[0]["state"] == "FAILED"
+    assert r.status()[0]["state"] == "UNCERTAIN"
     assert r.step("ok", lambda key: {"b": [1, True], "a": "ok"},
                   input={"secret": "never_saved_input"}) == {"a": "ok", "b": [1, True]}
     with sqlite3.connect(path) as db:

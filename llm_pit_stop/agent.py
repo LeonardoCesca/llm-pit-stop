@@ -1,6 +1,8 @@
 """Durable, application-owned checkpoints for synchronous and async agent steps."""
 
+import asyncio
 import hashlib
+import inspect
 import json
 import sqlite3
 import time
@@ -87,12 +89,12 @@ class AgentRun:
                 raise CheckpointConflict("workflow version differs; use a new run ID")
 
     @contextmanager
-    def _transaction(self):
+    def _transaction(self, *, write=True):
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
             db.commit()
         except BaseException:
@@ -147,65 +149,126 @@ class AgentRun:
         db.execute("""UPDATE pit_agent_steps SET state=?, result=?, updated_ns=?
             WHERE run_id=? AND step_id=?""",
                    (state, result, now, self.run_id, step_id))
-        db.execute("""UPDATE pit_agent_attempts SET state=?, ended_ns=?
+        cursor = db.execute("""UPDATE pit_agent_attempts SET state=?, ended_ns=?
             WHERE run_id=? AND step_id=? AND attempt=?""",
                    (attempt_state, now, self.run_id, step_id, attempt))
+        if cursor.rowcount != 1:
+            raise CheckpointConflict("missing attempt history; journal cannot be trusted")
 
     def _finish(self, step_id, attempt, state, result=None):
         with self._transaction() as db:
             self._transition(db, step_id, attempt, state, result, state, ("RUNNING",))
 
-    @contextmanager
-    def _execution(self, step_id, input, kind, retry_safe, retry_failed):
+    def _record_failure(self, step_id, attempt, state, exc):
+        try:
+            self._finish(step_id, attempt, state)
+        except Exception as journal_error:
+            # Preserve the original failure; the durable state is authoritative.
+            exc.add_note("checkpoint failure: " + type(journal_error).__name__)
+
+    @staticmethod
+    def _observed_claim(obs, attempt):
+        if obs is not None:
+            if attempt is None:
+                obs.measure("agent.cache_hits")
+                obs.finish("REUSED")
+            elif attempt > 1:
+                obs.measure("agent.retries")
+
+    def _sync(self, step_id, callback, input, kind, retry_safe, retry_failed):
         with operation(self.telemetry, "agent.step", kind=kind) as obs:
             try:
                 attempt, cached, key = self._claim(
                     step_id, input, kind, retry_safe, retry_failed)
             except (CheckpointConflict, RecoveryRequired):
-                if obs:
+                if obs is not None:
                     obs.finish("BLOCKED")
                 raise
+            self._observed_claim(obs, attempt)
             if attempt is None:
-                if obs:
-                    obs.measure("agent.cache_hits")
-                    obs.finish("REUSED")
-                yield None, cached, key
-                return
-            if obs and attempt > 1:
-                obs.measure("agent.retries")
+                return cached
+            returned = False
             try:
-                yield attempt, None, key
+                value = callback(key)
+                returned = True
+                if inspect.iscoroutine(value):
+                    value.close()
+                    raise TypeError("async callbacks require astep or atool")
+                result = _json(value)
+                self._finish(step_id, attempt, "DONE", result)
             except BaseException as exc:
-                state = "FAILED" if isinstance(exc, Exception) else "UNCERTAIN"
-                try:
-                    self._finish(step_id, attempt, state)
-                except Exception as journal_error:
-                    # Preserve the original failure; the durable state is authoritative.
-                    exc.add_note("checkpoint failure: " + type(journal_error).__name__)
-                if obs:
+                # A returned callback may already have incurred costs or side
+                # effects: an invalid/uncommitted result is not a safe retry.
+                state = "FAILED" if not returned and isinstance(exc, Exception) else "UNCERTAIN"
+                self._record_failure(step_id, attempt, state, exc)
+                if obs is not None:
                     obs.finish(state)
                 raise
-            if obs:
+            if obs is not None:
                 obs.finish("COMPLETED")
-
-    def _sync(self, step_id, callback, input, kind, retry_safe, retry_failed):
-        with self._execution(step_id, input, kind, retry_safe, retry_failed) as (
-            attempt, cached, key
-        ):
-            if attempt is None:
-                return cached
-            result = _json(callback(key))
-            self._finish(step_id, attempt, "DONE", result)
             return json.loads(result)
 
+    @staticmethod
+    async def _db_call(fn, *args):
+        """Finish an in-flight SQLite operation even if its caller is cancelled.
+
+        The worker is shielded from cancellation; returning the cancellation
+        separately lets the caller distinguish a committed claim or result
+        from an operation that failed. No callback runs in the worker.
+        """
+        task = asyncio.create_task(asyncio.to_thread(fn, *args))
+        cancelled = None
+        while True:
+            try:
+                return await asyncio.shield(task), cancelled
+            except asyncio.CancelledError as exc:
+                if task.cancelled():
+                    raise
+                if cancelled is None:
+                    cancelled = exc
+            except Exception as exc:
+                if cancelled is not None:
+                    cancelled.add_note("checkpoint failure: " + type(exc).__name__)
+                    raise cancelled from exc
+                raise
+
     async def _async(self, step_id, callback, input, kind, retry_safe, retry_failed):
-        with self._execution(step_id, input, kind, retry_safe, retry_failed) as (
-            attempt, cached, key
-        ):
+        with operation(self.telemetry, "agent.step", kind=kind) as obs:
+            try:
+                (attempt, cached, key), cancelled = await self._db_call(
+                    self._claim, step_id, input, kind, retry_safe, retry_failed)
+            except (CheckpointConflict, RecoveryRequired):
+                if obs is not None:
+                    obs.finish("BLOCKED")
+                raise
+            if cancelled is not None:
+                if attempt is not None:
+                    await self._db_call(self._record_failure, step_id, attempt,
+                                        "UNCERTAIN", cancelled)
+                if obs is not None:
+                    obs.finish("UNCERTAIN" if attempt is not None else "CANCELLED")
+                raise cancelled
+            self._observed_claim(obs, attempt)
             if attempt is None:
                 return cached
-            result = _json(await callback(key))
-            self._finish(step_id, attempt, "DONE", result)
+            returned = False
+            try:
+                value = await callback(key)
+                returned = True
+                result = _json(value)
+                _, cancelled = await self._db_call(
+                    self._finish, step_id, attempt, "DONE", result)
+            except BaseException as exc:
+                state = "FAILED" if not returned and isinstance(exc, Exception) else "UNCERTAIN"
+                await self._db_call(self._record_failure, step_id, attempt, state, exc)
+                if obs is not None:
+                    obs.finish(state)
+                raise
+            if obs is not None:
+                obs.finish("COMPLETED")
+            if cancelled is not None:
+                # The result is durable: never overwrite it with uncertainty.
+                raise cancelled
             return json.loads(result)
 
     def step(self, step_id, callback, *, input=None, retry_safe=False, retry_failed=False):
@@ -242,14 +305,14 @@ class AgentRun:
 
     def status(self):
         """Return metadata without stored inputs or outputs."""
-        with self._transaction() as db:
+        with self._transaction(write=False) as db:
             return [dict(row) for row in db.execute("""SELECT step_id, kind,
                 retry_safe, state, attempt, updated_ns FROM pit_agent_steps
                 WHERE run_id=? ORDER BY rowid""", (self.run_id,))]
 
     def history(self):
         """Return attempt metadata for this run, including reconciled attempts."""
-        with self._transaction() as db:
+        with self._transaction(write=False) as db:
             return [dict(row) for row in db.execute("""SELECT step_id, attempt,
                 state, started_ns, ended_ns FROM pit_agent_attempts
                 WHERE run_id=? ORDER BY rowid""", (self.run_id,))]
