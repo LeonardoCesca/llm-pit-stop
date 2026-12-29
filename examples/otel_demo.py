@@ -2,8 +2,8 @@
 
 import argparse
 import asyncio
-from pathlib import Path
 from importlib.metadata import version
+from pathlib import Path
 
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import (
@@ -13,9 +13,9 @@ from opentelemetry.sdk.metrics.export import (
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
-from opentelemetry.sdk.trace.sampling import ALWAYS_ON
+from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
 
-from llm_pit_stop import Guard, Recording, Benchmark, Assessment
+from llm_pit_stop import Assessment, Benchmark, Guard, Recording
 from llm_pit_stop.otel import Telemetry
 
 
@@ -41,7 +41,9 @@ async def shadow(telemetry):
 
 
 def example(telemetry, tracer):
-    with tracer.start_as_current_span("order.support"):
+    from contextlib import nullcontext
+
+    with tracer.start_as_current_span("order.support") if tracer else nullcontext():
         recording = Recording.capture(
             ["Ped", "ido enviado.", "\nI", "D: 42"], telemetry=telemetry
         )
@@ -63,33 +65,51 @@ def main():
     parser.add_argument(
         "--otlp", action="store_true", help="Send to the configured OTLP/HTTP endpoint"
     )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--metrics-only", action="store_true")
+    mode.add_argument("--sample-rate", type=float, default=1.0)
     args = parser.parse_args()
+    if not 0 <= args.sample_rate <= 1:
+        parser.error("sample rate must be in [0,1]")
     if args.otlp:
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
-            OTLPSpanExporter,
-        )
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
             OTLPMetricExporter,
         )
 
-        spans, metrics = OTLPSpanExporter(), OTLPMetricExporter()
+        metrics = OTLPMetricExporter()
     else:
-        spans, metrics = ConsoleSpanExporter(), ConsoleMetricExporter()
+        metrics = ConsoleMetricExporter()
     resource = Resource.create(
         {"service.name": "order-support", "service.version": version("llm-pit-stop")}
     )
-    tp = TracerProvider(resource=resource, sampler=ALWAYS_ON)
-    tp.add_span_processor(BatchSpanProcessor(spans))
+    tp = None
+    if not args.metrics_only:
+        if args.otlp:
+            from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
+                OTLPSpanExporter,
+            )
+
+            spans = OTLPSpanExporter()
+        else:
+            spans = ConsoleSpanExporter()
+        tp = TracerProvider(
+            resource=resource, sampler=ParentBased(TraceIdRatioBased(args.sample_rate))
+        )
+        tp.add_span_processor(BatchSpanProcessor(spans))
     mp = MeterProvider(
         resource=resource, metric_readers=[PeriodicExportingMetricReader(metrics)]
     )
     try:
         example(
-            Telemetry(tracer_provider=tp, meter_provider=mp), tp.get_tracer("orders")
+            Telemetry(
+                tracer_provider=tp, meter_provider=mp, traces=not args.metrics_only
+            ),
+            tp.get_tracer("orders") if tp else None,
         )
     finally:
         mp.shutdown()
-        tp.shutdown()
+        if tp:
+            tp.shutdown()
 
 
 if __name__ == "__main__":

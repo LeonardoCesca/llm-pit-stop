@@ -2,6 +2,9 @@
 
 ## 0.5.0 (unreleased)
 
+- Support metrics-only operation with `Telemetry(traces=False)`. Batch final span attributes, avoid full telemetry-only report construction and skip evaluator spans for non-recording parents.
+- Compare parent-based sampling rates and verify observed trace counts independently from latency measurements.
+
 - Add optional OpenTelemetry API instrumentation for guards, manual sessions, semantic decisions, recording, replay and Python benchmarks.
 - Include a synthetic order demo, paired overhead benchmark and local Collector, Prometheus, Grafana and Jaeger configuration.
 

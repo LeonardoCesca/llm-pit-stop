@@ -14,13 +14,40 @@ from llm_pit_stop import Guard, Recording
 from llm_pit_stop.otel import Telemetry
 
 otel = Telemetry()
-saved = Recording.capture(["Order sent.", "\\nID: 42"], telemetry=otel)
-guard = Guard.text(stop_at="\\nID:", telemetry=otel)
+saved = Recording.capture(["Order sent.", "\nID: 42"], telemetry=otel)
+guard = Guard.text(stop_at="\nID:", telemetry=otel)
 with guard.wrap(saved.replay(telemetry=otel)) as session:
     print("".join(session))
 ```
 
 For explicit dependency injection use `Telemetry(tracer_provider=tp, meter_provider=mp)`. No exporter is selected by the package. Use batch export and scope credentials to the host application.
+
+## Metrics only or sampled traces
+
+Use `Telemetry(traces=False)` to keep every metric while skipping tracer acquisition, session spans and evaluator spans. This switch applies only to this library. The application still owns its SDK, existing parent spans and export pipeline. Use a metrics provider or configure the global meter provider first.
+
+For sampled tracing, use your SDK's parent-based sampler. This example samples approximately 10% of new roots and honors an incoming parent decision. Metrics are independent of sampling.
+
+```python
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
+from llm_pit_stop.otel import Telemetry
+
+provider = TracerProvider(sampler=ParentBased(TraceIdRatioBased(0.10)))
+# Attach the application's span processor before serving requests.
+otel = Telemetry(tracer_provider=provider)
+# Call provider.shutdown() at application shutdown.
+```
+
+A 0% root sampler still consults the tracer and can keep a sampled parent. Metrics-only mode skips tracing altogether. Evaluator spans are emitted only for recording sessions. No new global provider is installed.
+
+```sh
+python -m examples.otel_demo --metrics-only
+python -m examples.otel_demo --sample-rate 0.10
+python -m examples.otel_overhead --verify-sampling 10000
+```
+
+The demo shares one root across the whole example. A sampled run can therefore show either all or none of its spans. The separate verification command uses independent roots and counts exported spans and measured sessions at each rate with a synchronous local sink. It makes no network requests.
 
 ## Contract
 
@@ -62,4 +89,4 @@ docker compose -f observability/compose.yaml down
 
 ## Performance
 
-Run `python -m examples.otel_overhead`. This microbenchmark alternates the order of paired batches with telemetry disabled and enabled, reusing guards and providers. It excludes two warmup rounds, then reports medians of 30 batches of eight sessions each. Every session processes in-memory text. Tracing samples all spans, batches them into a discard exporter and records metrics in memory. Measure your production exporter and traffic separately.
+Run `python -m examples.otel_overhead` to compare disabled instrumentation, metrics only, and 0%, 1%, 10%, 50% and 100% root sampling. Use `--chunks 8 256 --rates 0.01 0.1` to narrow the matrix. The benchmark rotates mode order, reuses guards and providers, discards two warm-up rounds and reports medians across 30 batches of eight sessions each. The output includes the uninstrumented baseline in microseconds for each row. Traces use a batched local counting exporter and metrics stay in memory. Results include the entire session lifecycle. Small differences can be timing noise. Measure your traffic with your production exporter before selecting a rate.

@@ -14,7 +14,7 @@ The semantic demo runs offline with synthetic probabilities. A literal match on 
 
 ## OpenTelemetry (0.5.0)
 
-Install `python -m pip install ".[otel]"` from this checkout. Import `Telemetry` from `llm_pit_stop.otel` and pass `telemetry=Telemetry()` to a guard to use your application's existing providers. No global setup or exporter is required by the library. See the [console demo, metrics, trace contract and Grafana stack](observability/README.md).
+Install `python -m pip install ".[otel]"` from this checkout. Import `Telemetry` from `llm_pit_stop.otel` and pass `telemetry=Telemetry()` to a guard to use your application's existing providers. Use `Telemetry(traces=False)` for metrics only. To sample traces, configure the application SDK. No global setup or exporter is required by the library. See the [console demo, metrics, trace contract and Grafana stack](observability/README.md).
 
 ## Record & Replay
 
