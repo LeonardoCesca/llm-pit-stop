@@ -4,13 +4,24 @@ Keep approved output from a streaming response and pause or stop at the first un
 
 ## Install and try it
 
-Install the current public release with `python -m pip install llm-pit-stop`. To try the 0.6.1 candidate from this checkout, run `python -m pip install .`. For a local wheel, run `python -m pip install ./llm_pit_stop-0.6.1-py3-none-any.whl` where you saved the file. Import the library as `llm_pit_stop`.
+Install the current public release with `python -m pip install llm-pit-stop`. To try the 0.6.2 candidate from this checkout, run `python -m pip install .`. For a local wheel, run `python -m pip install ./llm_pit_stop-0.6.2-py3-none-any.whl` where you saved the file. Import the library as `llm_pit_stop`.
 
 ```sh
 python -m llm_pit_stop demo-semantic --auto
 ```
 
 The semantic demo runs offline with synthetic probabilities. A literal match on “tomorrow” marks both “We cannot guarantee delivery tomorrow” and “We guarantee delivery tomorrow.” The simulated evaluator recommends a pause for the promise. Shadow mode delivers all four lines. Enforce mode pauses after reading the third line and delivers the fourth only after you discard the pending promise. The demo prints the exact text each consumer received, including when all four lines arrived in one block.
+
+## Provider-level cancellation (0.6.2)
+
+Pass `cancel_remote=openai_background(client, response)` for an OpenAI background
+response or `cancel_remote=vllm_abort(engine, request_id)` for vLLM AsyncLLM.
+Import these helpers from `llm_pit_stop.cancellation`. They use your SDK objects.
+Check `session.report.remote_cancel` separately from `local_close`.
+Only a matching OpenAI cancelled response confirms cancellation. vLLM abort
+returns REQUESTED. Without a hook, remote status is UNSUPPORTED.
+See [examples and limitations](https://github.com/LeonardoCesca/llm-pit-stop/blob/master/PROVIDER_CANCELLATION.md)
+or PROVIDER_CANCELLATION.md in the source distribution.
 
 ## Reliability & Validation (0.6.1)
 

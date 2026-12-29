@@ -241,3 +241,45 @@ def test_task_cancel_during_remote_call_drains_cleanup_once():
         assert s.report.remote_cancel == "CONFIRMED"
         assert s.report.local_close == "CLOSED"
     asyncio.run(asyncio.wait_for(scenario(), 3))
+
+
+def test_documented_openai_background_stream_end_to_end():
+    """Run the guide against real SDK event parsing, using only in-memory HTTP."""
+    import json
+    from pathlib import Path
+
+    openai = pytest.importorskip("openai")
+    import httpx
+
+    guide = Path(__file__).resolve().parents[1] / "PROVIDER_CANCELLATION.md"
+    snippet = guide.read_text(encoding="utf-8").split("```python\n")[1].split("\n```")[0]
+    namespace = {}
+    exec(compile(snippet, str(guide), "exec"), namespace)
+    calls = []
+
+    async def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == "/v1/responses":
+            body = json.loads(request.content)
+            assert body["background"] is True and body["stream"] is True
+            events = [
+                {"type": "response.created", "response": {
+                    "id": "resp_123", "background": True, "status": "in_progress",
+                    "object": "response"}},
+                *({"type": "response.output_text.delta", "delta": part}
+                  for part in ["approved ", "[EN", "D] hidden", "unread"]),
+            ]
+            data = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=data)
+        return httpx.Response(200, json={"id": "resp_123", "status": "cancelled",
+                                         "object": "response", "background": True})
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False) as http:
+            client = openai.AsyncOpenAI(api_key="offline", base_url="https://mock.invalid/v1",
+                                        http_client=http, max_retries=0)
+            output, report = await namespace["generate"](client, "mock", "test")
+            assert output == "approved "
+            assert report.remote_cancel == "CONFIRMED"
+            assert calls == ["/v1/responses", "/v1/responses/resp_123/cancel"]
+    asyncio.run(scenario())
