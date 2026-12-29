@@ -6,6 +6,7 @@ include TUTORIAL.md
 include examples/benchmark_guard.py
 include examples/evaluate_semantic.py
 include examples/semantic_corpus.json
+exclude tests/test_benchmark_protocol.py
 include examples/demo.py
 include examples/groq_usage.py
 include examples/token_reports.py
