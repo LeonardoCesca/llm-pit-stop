@@ -1,9 +1,15 @@
 """Durable, application-owned checkpoints for synchronous and async agent steps."""
 
+import asyncio
+import contextvars
 import hashlib
+import inspect
 import json
 import sqlite3
 import time
+import threading
+import weakref
+from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -11,6 +17,44 @@ from .otel import operation
 
 _MISSING = object()
 _LIMIT = 1024 * 1024
+_ASYNC_GATES = threading.local()
+
+
+class _AsyncGate:
+    """FIFO admission on one event loop; SQLite remains the cross-process lock."""
+
+    def __init__(self):
+        self.active = False
+        self.waiters = deque()
+
+    def reserve(self, loop):
+        if not self.active:
+            self.active = True
+            return None
+        waiter = loop.create_future()
+        self.waiters.append(waiter)
+        return waiter
+
+    def release(self):
+        while self.waiters:
+            waiter = self.waiters.popleft()
+            if not waiter.done():
+                waiter.set_result(None)
+                return
+        self.active = False
+
+
+def _async_gate(loop, path):
+    # Only active calls retain a gate. No long-lived connections, tasks or
+    # event loops are owned by AgentRun, including across asyncio.run calls.
+    gates = getattr(_ASYNC_GATES, "gates", None)
+    if gates is None:
+        gates = _ASYNC_GATES.gates = weakref.WeakValueDictionary()
+    key = (loop, path)
+    gate = gates.get(key)
+    if gate is None:
+        gate = gates[key] = _AsyncGate()
+    return gate
 
 
 class CheckpointConflict(RuntimeError):
@@ -87,12 +131,11 @@ class AgentRun:
                 raise CheckpointConflict("workflow version differs; use a new run ID")
 
     @contextmanager
-    def _transaction(self):
+    def _connection(self):
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
             yield db
             db.commit()
         except BaseException:
@@ -101,10 +144,20 @@ class AgentRun:
         finally:
             db.close()
 
+    @contextmanager
+    def _transaction(self, *, write=True):
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield db
+
     def _row(self, db, step_id):
-        return db.execute(
+        cursor = db.execute(
             "SELECT * FROM pit_agent_steps WHERE run_id=? AND step_id=?",
-            (self.run_id, step_id)).fetchone()
+            (self.run_id, step_id))
+        try:
+            return cursor.fetchone()
+        finally:
+            cursor.close()
 
     def _claim(self, step_id, input, kind, retry_safe, retry_failed):
         _name(step_id)
@@ -112,15 +165,32 @@ class AgentRun:
             raise TypeError("retry flags must be booleans")
         fingerprint = _digest([kind, retry_safe, input])
         key = _digest([self.run_id, self.workflow_version, step_id])
-        with self._transaction() as db:
+        # A DONE result is immutable. Read it without reserving the writer
+        # lock, so an unrelated write cannot block completed-step replay.
+        with self._connection() as db:
             row = self._row(db, step_id)
+            if row is not None and row["state"] == "DONE":
+                if row["fingerprint"] != fingerprint:
+                    raise CheckpointConflict("step input, kind or retry policy changed")
+                return None, json.loads(row["result"]), key
+            # The SELECT ran in autocommit mode and its cursor was closed.
+            # Recheck under the writer reservation before deciding to claim.
+            db.execute("BEGIN IMMEDIATE")
             now = time.time_ns()
-            if row is None:
+            # Insert the common new-step case without a second SELECT.
+            # Only the primary-key conflict is ignored; other DB errors
+            # remain visible. Existing state is checked under the write lock.
+            inserted = db.execute(
+                """INSERT INTO pit_agent_steps VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id, step_id) DO NOTHING""",
+                (self.run_id, step_id, fingerprint, kind, retry_safe,
+                 "RUNNING", 1, None, now))
+            if inserted.rowcount == 1:
                 attempt = 1
-                db.execute("INSERT INTO pit_agent_steps VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                           (self.run_id, step_id, fingerprint, kind, retry_safe,
-                            "RUNNING", attempt, None, now))
             else:
+                row = self._row(db, step_id)
+                if row is None:
+                    raise CheckpointConflict("step disappeared during claim")
                 if row["fingerprint"] != fingerprint:
                     raise CheckpointConflict("step input, kind or retry policy changed")
                 if row["state"] == "DONE":
@@ -140,72 +210,162 @@ class AgentRun:
 
     def _transition(self, db, step_id, attempt, state, result, attempt_state,
                     allowed):
-        row = self._row(db, step_id)
-        if row is None or row["attempt"] != attempt or row["state"] not in allowed:
-            raise CheckpointConflict("attempt is no longer eligible for this transition")
         now = time.time_ns()
-        db.execute("""UPDATE pit_agent_steps SET state=?, result=?, updated_ns=?
-            WHERE run_id=? AND step_id=?""",
-                   (state, result, now, self.run_id, step_id))
-        db.execute("""UPDATE pit_agent_attempts SET state=?, ended_ns=?
+        placeholders = ", ".join("?" for _ in allowed)
+        cursor = db.execute(
+            f"""UPDATE pit_agent_steps SET state=?, result=?, updated_ns=?
+            WHERE run_id=? AND step_id=? AND attempt=? AND state IN ({placeholders})""",
+            (state, result, now, self.run_id, step_id, attempt, *allowed))
+        if cursor.rowcount != 1:
+            raise CheckpointConflict("attempt is no longer eligible for this transition")
+        cursor = db.execute("""UPDATE pit_agent_attempts SET state=?, ended_ns=?
             WHERE run_id=? AND step_id=? AND attempt=?""",
                    (attempt_state, now, self.run_id, step_id, attempt))
+        if cursor.rowcount != 1:
+            raise CheckpointConflict("missing attempt history; journal cannot be trusted")
 
     def _finish(self, step_id, attempt, state, result=None):
         with self._transaction() as db:
             self._transition(db, step_id, attempt, state, result, state, ("RUNNING",))
 
-    @contextmanager
-    def _execution(self, step_id, input, kind, retry_safe, retry_failed):
+    def _record_failure(self, step_id, attempt, state, exc):
+        try:
+            self._finish(step_id, attempt, state)
+        except Exception as journal_error:
+            # Preserve the original failure; the durable state is authoritative.
+            exc.add_note("checkpoint failure: " + type(journal_error).__name__)
+
+    @staticmethod
+    def _observed_claim(obs, attempt):
+        if obs is not None:
+            if attempt is None:
+                obs.measure("agent.cache_hits")
+                obs.finish("REUSED")
+            elif attempt > 1:
+                obs.measure("agent.retries")
+
+    def _sync(self, step_id, callback, input, kind, retry_safe, retry_failed):
         with operation(self.telemetry, "agent.step", kind=kind) as obs:
             try:
                 attempt, cached, key = self._claim(
                     step_id, input, kind, retry_safe, retry_failed)
             except (CheckpointConflict, RecoveryRequired):
-                if obs:
+                if obs is not None:
                     obs.finish("BLOCKED")
                 raise
+            self._observed_claim(obs, attempt)
             if attempt is None:
-                if obs:
-                    obs.measure("agent.cache_hits")
-                    obs.finish("REUSED")
-                yield None, cached, key
-                return
-            if obs and attempt > 1:
-                obs.measure("agent.retries")
+                return cached
+            returned = False
             try:
-                yield attempt, None, key
+                value = callback(key)
+                returned = True
+                if inspect.iscoroutine(value):
+                    value.close()
+                    raise TypeError("async callbacks require astep or atool")
+                result = _json(value)
+                self._finish(step_id, attempt, "DONE", result)
             except BaseException as exc:
-                state = "FAILED" if isinstance(exc, Exception) else "UNCERTAIN"
-                try:
-                    self._finish(step_id, attempt, state)
-                except Exception as journal_error:
-                    # Preserve the original failure; the durable state is authoritative.
-                    exc.add_note("checkpoint failure: " + type(journal_error).__name__)
-                if obs:
+                # A returned callback may already have incurred costs or side
+                # effects: an invalid/uncommitted result is not a safe retry.
+                state = "FAILED" if not returned and isinstance(exc, Exception) else "UNCERTAIN"
+                self._record_failure(step_id, attempt, state, exc)
+                if obs is not None:
                     obs.finish(state)
                 raise
-            if obs:
+            if obs is not None:
                 obs.finish("COMPLETED")
-
-    def _sync(self, step_id, callback, input, kind, retry_safe, retry_failed):
-        with self._execution(step_id, input, kind, retry_safe, retry_failed) as (
-            attempt, cached, key
-        ):
-            if attempt is None:
-                return cached
-            result = _json(callback(key))
-            self._finish(step_id, attempt, "DONE", result)
             return json.loads(result)
 
+    @staticmethod
+    async def _wait_db_future(task, cancelled=None):
+        while True:
+            try:
+                return await asyncio.shield(task), cancelled
+            except asyncio.CancelledError as exc:
+                if task.cancelled():
+                    raise
+                if cancelled is None:
+                    cancelled = exc
+            except Exception as exc:
+                if cancelled is not None:
+                    cancelled.add_note("checkpoint failure: " + type(exc).__name__)
+                    raise cancelled from exc
+                raise
+
+    async def _db_call(self, fn, *args, cancel_before_start=False):
+        """Finish an in-flight SQLite operation even if its caller is cancelled.
+
+        Queue operations sharing the same database on the same event loop
+        before occupying an executor thread. This avoids concurrent SQLite
+        writer reservations and busy-timeout backoff. The worker is shielded;
+        cancellation is returned separately from the durable result.
+        """
+        loop = asyncio.get_running_loop()
+        gate = _async_gate(loop, self.path)
+        waiter = gate.reserve(loop)
+        owned = waiter is None
+        cancelled = None
+        try:
+            if waiter is not None:
+                if cancel_before_start:
+                    # A claim that has not started can be abandoned promptly.
+                    # A finish or reconciliation must still drain the queue.
+                    await asyncio.shield(waiter)
+                else:
+                    _, cancelled = await self._wait_db_future(waiter)
+                owned = True
+            task = loop.run_in_executor(None, contextvars.copy_context().run, fn, *args)
+            return await self._wait_db_future(task, cancelled)
+        finally:
+            if owned:
+                gate.release()
+            elif waiter is not None:
+                # A private waiter normally cannot be cancelled. Do not
+                # accidentally release someone else's reservation on failure.
+                if waiter.done() and not waiter.cancelled():
+                    gate.release()
+                else:
+                    waiter.cancel()
+
     async def _async(self, step_id, callback, input, kind, retry_safe, retry_failed):
-        with self._execution(step_id, input, kind, retry_safe, retry_failed) as (
-            attempt, cached, key
-        ):
+        with operation(self.telemetry, "agent.step", kind=kind) as obs:
+            try:
+                (attempt, cached, key), cancelled = await self._db_call(
+                    self._claim, step_id, input, kind, retry_safe, retry_failed,
+                    cancel_before_start=True)
+            except (CheckpointConflict, RecoveryRequired):
+                if obs is not None:
+                    obs.finish("BLOCKED")
+                raise
+            if cancelled is not None:
+                if attempt is not None:
+                    await self._db_call(self._record_failure, step_id, attempt,
+                                        "UNCERTAIN", cancelled)
+                if obs is not None:
+                    obs.finish("UNCERTAIN" if attempt is not None else "CANCELLED")
+                raise cancelled
+            self._observed_claim(obs, attempt)
             if attempt is None:
                 return cached
-            result = _json(await callback(key))
-            self._finish(step_id, attempt, "DONE", result)
+            returned = False
+            try:
+                value = await callback(key)
+                returned = True
+                result = _json(value)
+                _, cancelled = await self._db_call(
+                    self._finish, step_id, attempt, "DONE", result)
+            except BaseException as exc:
+                state = "FAILED" if not returned and isinstance(exc, Exception) else "UNCERTAIN"
+                await self._db_call(self._record_failure, step_id, attempt, state, exc)
+                if obs is not None:
+                    obs.finish(state)
+                raise
+            if obs is not None:
+                obs.finish("COMPLETED")
+            if cancelled is not None:
+                # The result is durable: never overwrite it with uncertainty.
+                raise cancelled
             return json.loads(result)
 
     def step(self, step_id, callback, *, input=None, retry_safe=False, retry_failed=False):
@@ -242,14 +402,14 @@ class AgentRun:
 
     def status(self):
         """Return metadata without stored inputs or outputs."""
-        with self._transaction() as db:
+        with self._transaction(write=False) as db:
             return [dict(row) for row in db.execute("""SELECT step_id, kind,
                 retry_safe, state, attempt, updated_ns FROM pit_agent_steps
                 WHERE run_id=? ORDER BY rowid""", (self.run_id,))]
 
     def history(self):
         """Return attempt metadata for this run, including reconciled attempts."""
-        with self._transaction() as db:
+        with self._transaction(write=False) as db:
             return [dict(row) for row in db.execute("""SELECT step_id, attempt,
                 state, started_ns, ended_ns FROM pit_agent_attempts
                 WHERE run_id=? ORDER BY rowid""", (self.run_id,))]

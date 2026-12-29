@@ -25,8 +25,18 @@ model, prompt or configuration changes. Include all other relevant parameters
 in the input. Assign distinct, stable IDs to repeated steps in loops.
 
 For async callbacks use `await run.astep(...)` or `await run.atool(...)`.
-The journal uses short synchronous SQLite transactions; avoid invoking it on
-a latency-critical event loop under heavy database contention. Don't wrap
+Since 0.6.1, async step/tool methods run SQLite claims and writes in worker
+threads. Operations targeting the same database on the same event loop are
+admitted in FIFO order before occupying worker threads; other databases and
+event loops remain independent. SQLite still protects claims across threads,
+processes and event loops. Completed-step lookups do not reserve the SQLite
+writer lock. Async lookups may wait behind an already-admitted operation in
+the same loop. A claim cancelled while queued is abandoned without changing
+the journal; a cancelled caller waits for an already-started transaction to
+finish without blocking the event loop. If a claim commits during cancellation,
+the callback is not started and the attempt requires reconciliation. If the result
+commits during cancellation, it remains DONE. Constructor, status, history and
+resolve are synchronous methods; offload them from latency-critical loops. Don't wrap
 an entire external workflow in a single step if you need intermediate recovery.
 
 ## Failure and recovery
@@ -34,9 +44,9 @@ an entire external workflow in a single step if you need intermediate recovery.
 | State | Meaning | Next invocation |
 | --- | --- | --- |
 | DONE | Result committed | Returns stored JSON |
-| FAILED | Callback or result persistence failed | Blocks unless both retry flags are true |
+| FAILED | Callback raised an ordinary exception before returning | Blocks unless both retry flags are true |
 | RUNNING | Claim committed; no definitive result | Blocks (another worker or a crash) |
-| UNCERTAIN | Cancellation or abrupt interruption caught | Blocks |
+| UNCERTAIN | Cancellation or callback returned but serialization/commit failed | Blocks |
 | READY | Operator authorized retry | Executes a new attempt |
 
 A callback receives a stable SHA-256 idempotency key, identical across attempts.

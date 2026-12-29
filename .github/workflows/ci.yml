@@ -17,6 +17,13 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
         extras: ["test", "test,jev"]
+        include:
+          - os: macos-latest
+            python-version: "3.12"
+            extras: "test"
+          - os: macos-latest
+            python-version: "3.12"
+            extras: "test,jev"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,3 +48,7 @@ jobs:
           path: runs/ci-local/
           if-no-files-found: error
       - run: python -m build
+      - name: Validate installed wheel without checkout imports
+        run: |
+          python -c "import pathlib, subprocess, sys; wheel=next(pathlib.Path('dist').glob('*.whl')); subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--force-reinstall', '--no-deps', str(wheel)])"
+          python -I -c "import llm_pit_stop as p; from importlib.metadata import version; import pathlib, tomllib; expected=tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version']; assert version('llm-pit-stop') == expected; assert all(hasattr(p, name) for name in p.__all__); assert list(p.Guard.text(stop_at='!').wrap(['ok!']))==['ok']"
