@@ -73,6 +73,7 @@ class Telemetry:
         )
         for name in (
             "session.duration",
+            "remote_cancel.duration",
             "evaluator.duration",
             "replay.duration",
             "benchmark.duration",

@@ -4,11 +4,13 @@ import asyncio
 import math
 from collections.abc import AsyncIterable, Awaitable, Callable, Iterable
 from contextlib import contextmanager
-from inspect import isawaitable
+from inspect import isawaitable, iscoroutinefunction
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 from .otel import Telemetry, operation
 from .contracts import Adapter
+from .cancellation import _SyncCancel
 from .decision import DecisionEngine, SemanticMode
 from .decoders import Decoder, JsonLinesDecoder
 from .guard_engine import GuardEvent, GuardReport, GuardState, RemoteCancel, _Engine, _READ, _STOP
@@ -231,6 +233,13 @@ class _Session:
         else:
             self._engine.remote = RemoteCancel.FAILED
 
+    def _remote_timing(self, started: float) -> None:
+        if self._engine.observer is not None:
+            self._engine.observer.measure(
+                "remote_cancel.duration", perf_counter() - started,
+                status=self._engine.remote.value,
+            )
+
     def _complete_cleanup(self) -> None:
         if self._usage is not None:
             try:
@@ -276,15 +285,20 @@ class GuardSession(_Session):
             return
         self._cleaned = True
         if self._remote is not None and self._engine.state is not GuardState.COMPLETED:
+            started = perf_counter()
             try:
+                if iscoroutinefunction(self._remote):
+                    raise TypeError("async cancellation requires an async session")
                 result = self._remote()
                 if isawaitable(result):
                     if asyncio.iscoroutine(result):
                         result.close()
                     raise TypeError("synchronous sessions require a synchronous cancel hook")
                 self._remote_result(result)
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 self._engine.remote = RemoteCancel.FAILED
+            finally:
+                self._remote_timing(started)
         try:
             if self._close is not None:
                 self._close()
@@ -370,14 +384,19 @@ class AsyncGuardSession(_Session):
 
     async def _close_transport(self) -> None:
         if self._remote is not None and self._engine.state is not GuardState.COMPLETED:
+            started = perf_counter()
             try:
                 async with asyncio.timeout(self._cleanup_timeout):
+                    if isinstance(self._remote, _SyncCancel):
+                        raise TypeError("async sessions require an async provider client")
                     result = self._remote()
                     if isawaitable(result):
                         result = await result
                 self._remote_result(result)
             except (Exception, asyncio.CancelledError):
                 self._engine.remote = RemoteCancel.FAILED
+            finally:
+                self._remote_timing(started)
         available = self._close is not None
         try:
             if self._close is not None:
