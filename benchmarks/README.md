@@ -31,12 +31,12 @@ The primary threshold is frozen at 0.95 for this synthetic regression corpus. Th
 
 ## Prepare and measure two wheels
 
-Prepare artifacts outside the timed phase. Run these commands from a clean checkout of the candidate SHA. The published 0.3.0 wheel has SHA-256 `436ce348cac67af27f84cea7c5242c531b1a2ec9e4c86d50b47822677fd04665`. Preparation checks it and compares the package files in both wheels to the declared commits. The tool-only candidate can report the same package version as the published baseline. [PyPI provenance](https://pypi.org/project/llm-pit-stop/0.3.0/)
+Prepare artifacts outside the timed phase. Run these commands from a clean checkout of the candidate SHA. The published 0.3.0 wheel has SHA-256 `436ce348cac67af27f84cea7c5242c531b1a2ec9e4c86d50b47822677fd04665`. Preparation checks it and compares the package files in both wheels to the declared commits. The baseline remains pinned to 0.3.0 for comparisons with the 0.3.1 candidate. [PyPI provenance](https://pypi.org/project/llm-pit-stop/0.3.0/)
 
 ```sh
 python -m pip download --no-deps --only-binary=:all: --dest runs/wheels/baseline llm-pit-stop==0.3.0
 python -m build --wheel --outdir runs/wheels/candidate
-python -m benchmarks.run prepare --baseline-wheel runs/wheels/baseline/llm_pit_stop-0.3.0-py3-none-any.whl --candidate-wheel runs/wheels/candidate/llm_pit_stop-0.3.0-py3-none-any.whl
+python -m benchmarks.run prepare --baseline-wheel runs/wheels/baseline/llm_pit_stop-0.3.0-py3-none-any.whl --candidate-wheel runs/wheels/candidate/llm_pit_stop-0.3.1-py3-none-any.whl
 python -m benchmarks.run perf --baseline 0.3.0 --repeats 20 --out runs/perf
 ```
 
