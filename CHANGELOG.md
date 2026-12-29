@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.6.0 (unreleased)
+
+- Add durable SQLite checkpoints for synchronous and asynchronous agent steps and tool calls.
+- Reuse completed JSON results across processes, bind checkpoints to workflow versions and input fingerprints, and expose execution metadata and attempt history.
+- Block uncertain operations until explicit reconciliation; support opt-in retry of safe failed steps with stable idempotency keys.
+- Instrument step outcomes, cache hits, retries and duration via optional OpenTelemetry. Include an offline recovery demonstration.
+
+## 0.5.0
 
 - Support metrics-only operation with `Telemetry(traces=False)`. Batch final span attributes, avoid full telemetry-only report construction and skip evaluator spans for non-recording parents.
 - Compare parent-based sampling rates and verify observed trace counts independently from latency measurements.

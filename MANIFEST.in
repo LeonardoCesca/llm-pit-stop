@@ -16,3 +16,5 @@ include CLI_BENCHMARK.md
 
 include examples/otel_demo.py examples/otel_overhead.py
 recursive-include observability *.md *.yaml *.json
+
+include AGENT_RECOVERY.md examples/agent_checkpoint.py
