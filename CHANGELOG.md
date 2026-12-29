@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.1
+
+- Record text streams once and replay their original nonempty chunks offline, instantly or at a selected speed. Support synchronous and asynchronous consumers.
+- Opt into Breakpoint recording, inspect partial sessions, save JSON and step through chunks with the CLI.
+- Add an offline demo comparing two stop rules against a single capture.
+
+## 0.4.0
 
 - Add Benchmark.run for Python rules, durable per-case checkpoints, explicit retries for uncertain outcomes, atomic report output and offline report comparison.
 
