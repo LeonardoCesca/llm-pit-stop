@@ -33,6 +33,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install ".[${{ matrix.extras }}]"
+      - name: Install optional SDK for offline cancellation tests
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' && matrix.extras == 'test,jev'
+        run: python -m pip install "openai>=2,<3"
+      - run: python -m examples.provider_cancellation
       - run: python -m coverage run -m pytest -m "not live"
       - run: python -m coverage report --show-missing
       - run: python -m coverage report --include="*/session.py" --fail-under=100
