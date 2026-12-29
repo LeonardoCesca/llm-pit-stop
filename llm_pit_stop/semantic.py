@@ -327,7 +327,10 @@ class _SemanticEngine(_Engine):
         if self._first_reason is None and self._decision.reason:
             self._first_reason = self._decision.reason
         if self.observer is not None:
-            self.observer.event(kind, self.report)
+            self._notify_telemetry(
+                kind, usage_complete=self._attempts == self._full_usage,
+                coverage_complete=self.state is GuardState.COMPLETED and self._assessed == self._eligible,
+            )
         if self._on_event is not None:
             self._observe(self._on_event, GuardEvent(kind, self.report))
 
@@ -391,7 +394,7 @@ class _SemanticEngine(_Engine):
         except Exception:
             result = AssessmentFailure.ENGINE_ERROR
         finally:
-            if self.observer is not None:
+            if self.observer is not None and self.observer.span is not None:
                 self._evaluation_end_ns = time_ns()
             self._evaluator_ms += (perf_counter() - start) * 1000
         if task is not None and task.cancelling() > cancellations:

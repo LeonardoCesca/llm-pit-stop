@@ -32,11 +32,19 @@ def _safe(fn):
 class Telemetry:
     """Reusable instruments. Pass application providers or use the existing globals."""
 
-    def __init__(self, *, tracer_provider=None, meter_provider=None):
+    def __init__(
+        self, *, tracer_provider=None, meter_provider=None, traces: bool = True
+    ):
         from opentelemetry import metrics, trace
 
+        if type(traces) is not bool:
+            raise TypeError("traces must be a boolean")
         self._trace = trace
-        self._tracer = trace.get_tracer("llm_pit_stop", tracer_provider=tracer_provider)
+        self._tracer = (
+            trace.get_tracer("llm_pit_stop", tracer_provider=tracer_provider)
+            if traces
+            else None
+        )
         meter = metrics.get_meter("llm_pit_stop", meter_provider=meter_provider)
         self._metrics = {}
         for name in (
@@ -87,60 +95,70 @@ class Telemetry:
 class _Operation:
     """Each operation owns its span. Never leave context attached over a yield."""
 
-    def __init__(self, telemetry, name, **attrs):
+    __slots__ = ("telemetry", "name", "attrs", "start", "done", "span", "context")
+
+    def __init__(self, telemetry, name, attrs):
         self.telemetry = telemetry
         self.name = name
         self.attrs = attrs
         self.start = perf_counter()
         self.done = False
-        self.span = telemetry._start(name, attrs)
+        self.span = None
         self.context = None
-        if self.span is not None:
+        if telemetry._tracer is not None:
+            span = telemetry._start(name, attrs)
             try:
-                self.context = telemetry._trace.set_span_in_context(self.span)
+                if span is not None and span.is_recording():
+                    self.span = span
+                    self.context = telemetry._trace.set_span_in_context(span)
             except _ERRORS:
+                # If tracing fails, keep recording the metrics.
                 pass
         if name == "session":
             self.measure("sessions")
             self.measure("sessions.active")
 
     def measure(self, name, value=1, **labels):
-        self.telemetry._measure(name, value, self.attrs | labels, self.context)
+        self.telemetry._measure(
+            name, value, self.attrs | labels if labels else self.attrs, self.context
+        )
 
     @_safe
-    def event(self, kind, report):
-        reason = (
-            report.reason
-            if type(report.reason) is str and report.reason in _REASONS
-            else "OTHER"
-        )
+    def event(
+        self,
+        kind,
+        reason,
+        chunks,
+        remote,
+        *,
+        action,
+        tokens,
+        marker_index,
+        usage_complete=None,
+        coverage_complete=None,
+    ):
+        reason = reason if type(reason) is str and reason in _REASONS else "OTHER"
         if kind in ("COMPLETED", "CANCELLED", "ERROR"):
+            details = None
             if self.span is not None:
-                self._report_attributes(report)
+                details = {"action": action}
+                if tokens is not None:
+                    details["provider.output_tokens"] = tokens
+                if marker_index is not None:
+                    details["marker_index"] = marker_index
+                if usage_complete is not None:
+                    details.update(
+                        usage_complete=usage_complete,
+                        coverage_complete=coverage_complete,
+                    )
             self.finish(
-                kind,
-                chunks=report.chunks_read,
-                remote=report.remote_cancel.value,
-                reason=reason,
+                kind, chunks=chunks, remote=remote, reason=reason, details=details
             )
         else:
             if kind == "PAUSED":
                 self.measure("pauses")
             if self.span is not None:
                 self.span.add_event(kind, {"reason": reason})
-
-    @_safe
-    def _report_attributes(self, report):
-        self.span.set_attribute("action", report.decision.value)
-        if report.provider_output_tokens is not None:
-            self.span.set_attribute(
-                "provider.output_tokens", report.provider_output_tokens
-            )
-        if report.marker_index is not None:
-            self.span.set_attribute("marker_index", report.marker_index)
-        if hasattr(report, "usage_complete"):
-            self.span.set_attribute("usage_complete", report.usage_complete)
-            self.span.set_attribute("coverage_complete", report.coverage_complete)
 
     @_safe
     def decision(self, event, end):
@@ -160,6 +178,8 @@ class _Operation:
         ):
             if value is not None:
                 self.measure("evaluator.tokens", value, direction=direction)
+        if self.span is None or self.context is None:
+            return
         # Use the evaluator's measured interval, excluding callbacks and delivery.
         child = self.telemetry._start(
             "semantic.evaluate",
@@ -179,7 +199,7 @@ class _Operation:
                 child.end(end_time=end)
 
     @_safe
-    def finish(self, state, *, chunks=0, remote=None, reason=None):
+    def finish(self, state, *, chunks=0, remote=None, reason=None, details=None):
         if self.done:
             return
         self.done = True
@@ -207,13 +227,15 @@ class _Operation:
             self.measure("errors", operation=self.name)
         if self.span is not None:
             try:
-                self.span.set_attribute("state", state)
+                attributes = details if details is not None else {}
+                attributes["state"] = state
                 if self.name == "session":
-                    self.span.set_attribute("chunks_read", chunks)
+                    attributes["chunks_read"] = chunks
                 if remote is not None:
-                    self.span.set_attribute("remote_cancel", remote)
+                    attributes["remote_cancel"] = remote
                 if reason:
-                    self.span.set_attribute("reason", reason)
+                    attributes["reason"] = reason
+                self.span.set_attributes(attributes)
                 if failed:
                     self.span.set_status(self.telemetry._trace.StatusCode.ERROR)
             finally:
@@ -236,4 +258,4 @@ class _Operation:
 def operation(telemetry, name, **attrs):
     if telemetry is None:
         return nullcontext()
-    return _Operation(telemetry, name, **attrs)
+    return _Operation(telemetry, name, attrs)

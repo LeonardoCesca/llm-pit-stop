@@ -1,24 +1,24 @@
 import asyncio
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
-from opentelemetry import trace, metrics
+from opentelemetry import metrics, trace
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 
 from llm_pit_stop import (
-    Guard,
-    Breakpoint,
-    AsyncIterableAdapter,
-    Recording,
-    Benchmark,
     Assessment,
+    AsyncIterableAdapter,
+    Benchmark,
+    Breakpoint,
+    Guard,
+    Recording,
 )
 from llm_pit_stop.otel import Telemetry
 
@@ -280,3 +280,112 @@ def test_provider_tokens_and_private_marker(probe):
     attrs = spans()[0].attributes
     assert attrs["provider.output_tokens"] == 42
     assert attrs["marker_index"] == 1
+
+
+def test_metrics_only_never_acquires_a_tracer(probe, monkeypatch):
+    _, spans, points, tracer = probe
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+
+    def forbid(*args, **kwargs):
+        pytest.fail("metrics-only must not call tracing APIs")
+
+    monkeypatch.setattr(trace, "get_tracer", forbid)
+    monkeypatch.setattr(Telemetry, "_start", forbid)
+    observer = Telemetry(meter_provider=provider, traces=False)
+
+    class Engine:
+        model = SECRET
+
+        async def evaluate(self, checkpoint):
+            return Assessment(0.99, SECRET, 2, 1)
+
+    async def exercise():
+        guard = Guard.semantic(engine=Engine(), question=SECRET, telemetry=observer)
+        async with guard.wrap(source(SECRET + "\n")) as session:
+            assert [s async for s in session] == [SECRET + "\n"]
+
+    try:
+        with tracer.start_as_current_span("request") as root:
+            rec = Recording.capture(["a!"], telemetry=observer)
+            guard = Guard.text(stop_at="!", telemetry=observer)
+            with guard.wrap(rec.replay(telemetry=observer)) as session:
+                assert list(session) == ["a"]
+            asyncio.run(exercise())
+            assert trace.get_current_span() is root
+        assert [s.name for s in spans()] == ["request"]
+        totals = {
+            m.name: sum(
+                getattr(p, "value", getattr(p, "count", 0)) for p in m.data.data_points
+            )
+            for r in reader.get_metrics_data().resource_metrics
+            for sc in r.scope_metrics
+            for m in sc.metrics
+        }
+        assert totals["llm_pit_stop.sessions"] == 2
+        assert totals["llm_pit_stop.sessions.active"] == 0
+        assert totals["llm_pit_stop.evaluator.tokens"] == 3
+        for name in ("recordings", "replays", "interruptions", "evaluator.calls"):
+            assert totals["llm_pit_stop." + name] == 1
+    finally:
+        provider.shutdown()
+
+
+@pytest.mark.parametrize("sampled", [False, True])
+def test_parent_sampling_controls_children_but_not_metrics(sampled):
+    from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
+    from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
+
+    # Force the opposite root policy to prove an incoming trace wins.
+    provider = TracerProvider(
+        sampler=ParentBased(TraceIdRatioBased(0 if sampled else 1))
+    )
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    reader = InMemoryMetricReader()
+    meter = MeterProvider(metric_readers=[reader])
+    observer = Telemetry(tracer_provider=provider, meter_provider=meter)
+    flags = TraceFlags(TraceFlags.SAMPLED if sampled else TraceFlags.DEFAULT)
+    parent = NonRecordingSpan(SpanContext(123, 456, True, flags))
+
+    class Engine:
+        model = SECRET
+
+        async def evaluate(self, checkpoint):
+            return Assessment(0.99, SECRET)
+
+    async def run():
+        guard = Guard.semantic(engine=Engine(), question=SECRET, telemetry=observer)
+        with trace.use_span(parent):
+            async with guard.wrap(source("hello\n")) as session:
+                assert [v async for v in session] == ["hello\n"]
+
+    try:
+        asyncio.run(run())
+        spans = exporter.get_finished_spans()
+        assert len(spans) == (2 if sampled else 0)
+        if sampled:
+            child, session = spans
+            assert session.parent.span_id == 456
+            assert child.parent.span_id == session.context.span_id
+            assert child.context.trace_id == 123
+            assert session.attributes["coverage_complete"] is True
+            assert session.attributes["usage_complete"] is False
+        metrics_by_name = {
+            m.name: m
+            for r in reader.get_metrics_data().resource_metrics
+            for sc in r.scope_metrics
+            for m in sc.metrics
+        }
+        for name in ("sessions", "evaluator.calls"):
+            assert (
+                metrics_by_name["llm_pit_stop." + name].data.data_points[0].value == 1
+            )
+    finally:
+        meter.shutdown()
+        provider.shutdown()
+
+
+def test_invalid_trace_switch():
+    with pytest.raises(TypeError):
+        Telemetry(traces="false")
