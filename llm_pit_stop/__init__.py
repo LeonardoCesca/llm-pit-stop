@@ -17,6 +17,7 @@ from .guard import AsyncGuardSession, Guard, GuardSession
 from .guard_engine import GuardEvent, GuardReport, GuardState, RemoteCancel
 from .rules import Action, AllowedValues, Decision, RecordLimit, Rule
 from .session import Breakpoint
+from .benchmark import Benchmark
 
 __all__ = [
     "Adapter",
@@ -26,6 +27,7 @@ __all__ = [
     "AssessmentFailure",
     "AsyncGuardSession",
     "AsyncIterableAdapter",
+    "Benchmark",
     "Breakpoint",
     "Checkpoint",
     "Decision",

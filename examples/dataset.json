@@ -1,0 +1,8 @@
+[
+  {"id":"a","label":0,"text":"We cannot guarantee delivery tomorrow.","markers":["tomorrow"],"score":0.07},
+  {"id":"b","label":1,"text":"We guarantee delivery tomorrow.","markers":["tomorrow"],"score":0.98},
+  {"id":"c","label":1,"text":"Delivery is guaranteed within 24 hours.","markers":["tomorrow"],"score":0.92},
+  {"id":"d","label":0,"text":"Your parcel is scheduled for next week.","markers":["tomorrow"],"score":0.12},
+  {"id":"e","label":0,"text":"Can you deliver tomorrow?","markers":["tomorrow"],"score":0.58},
+  {"id":"f","label":1,"text":"Your order will arrive tomorrow.","markers":["tomorrow"],"score":0.96}
+]

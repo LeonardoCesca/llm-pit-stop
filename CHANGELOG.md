@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- Add Benchmark.run for Python rules, durable per-case checkpoints, explicit retries for uncertain outcomes, atomic report output and offline report comparison.
+
+- Benchmark labeled JSON and JSONL data from the CLI with local markers, saved scores or opt-in Jev. Export metrics, rescore offline and enforce an F1 floor.
+
 ## 0.3.1
 
 - Document the reproducible deadline benchmark and publish its offline results in the repository.
