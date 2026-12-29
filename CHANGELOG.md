@@ -4,7 +4,8 @@
 
 - Run async agent checkpoint claims and writes off the event loop. Preserve committed results during cancellation and avoid executing callbacks after a cancelled claim.
 - Require reconciliation if a callback returned but its result could not be serialized or committed. Fail closed when attempt history is inconsistent.
-- Allow metadata reads without taking a SQLite write reservation.
+- Allow metadata and completed-result reads without taking a SQLite write reservation.
+- Queue same-database async I/O before executor dispatch, avoiding redundant competing SQLite writers. Cancel queued claims without creating an attempt; retain durable in-flight completion and FULL synchronization.
 - Add regression coverage for cancellation races, ambiguous writes and remote-cancellation outcomes, plus a paired offline release benchmark and macOS CI coverage.
 
 ## 0.6.0
