@@ -13,3 +13,6 @@ include examples/token_reports.py
 include examples/dataset.json
 include examples/make_benchmark.py
 include CLI_BENCHMARK.md
+
+include examples/otel_demo.py examples/otel_overhead.py
+recursive-include observability *.md *.yaml *.json

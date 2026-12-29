@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+- Add optional OpenTelemetry API instrumentation for guards, manual sessions, semantic decisions, recording, replay and Python benchmarks.
+- Include a synthetic order demo, paired overhead benchmark and local Collector, Prometheus, Grafana and Jaeger configuration.
+
 ## 0.4.1
 
 - Record text streams once and replay their original nonempty chunks offline, instantly or at a selected speed. Support synchronous and asynchronous consumers.

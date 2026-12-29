@@ -1,0 +1,288 @@
+{
+  "uid": "pit-stop",
+  "title": "LLM Pit Stop",
+  "schemaVersion": 40,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Sessions by guard",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pit-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 6,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (guard) (llm_pit_stop_sessions_total)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Active sessions",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pit-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 6,
+        "x": 12,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(llm_pit_stop_sessions_active)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Interruptions by reason",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pit-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 6,
+        "x": 0,
+        "y": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (reason) (llm_pit_stop_interruptions_total)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Remote cancellation status",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pit-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 6,
+        "x": 12,
+        "y": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status) (llm_pit_stop_remote_cancellations_total)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Session p95 (s)",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pit-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 6,
+        "x": 0,
+        "y": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (llm_pit_stop_session_duration_seconds_bucket))",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Operational errors",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pit-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 6,
+        "x": 12,
+        "y": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (operation) (llm_pit_stop_errors_total)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Evaluator calls by mode",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pit-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 6,
+        "x": 0,
+        "y": 18
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (mode) (llm_pit_stop_evaluator_calls_total)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Evaluator p95 (s)",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pit-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 6,
+        "x": 12,
+        "y": 18
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (llm_pit_stop_evaluator_duration_seconds_bucket))",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Evaluator tokens",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pit-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 6,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (direction) (llm_pit_stop_evaluator_tokens_total)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Evaluator errors",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pit-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 6,
+        "x": 12,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (mode) (llm_pit_stop_evaluator_errors_total)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Recordings and replays",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pit-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 6,
+        "x": 0,
+        "y": 30
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (__name__) ({__name__=~\"llm_pit_stop_(recordings|replays)_total\"})",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Benchmark cases",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pit-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 6,
+        "x": 12,
+        "y": 30
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(llm_pit_stop_benchmark_cases_total)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    }
+  ]
+}
