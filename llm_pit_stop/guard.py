@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from inspect import isawaitable
 from typing import TYPE_CHECKING
 
+from .otel import Telemetry, operation
 from .contracts import Adapter
 from .decision import DecisionEngine, SemanticMode
 from .decoders import Decoder, JsonLinesDecoder
@@ -40,6 +41,7 @@ class Guard:
         rules: Iterable[Rule] = (), history_bytes: int = 0,
         on_record: Callable[[dict], None] | None = None,
         on_event: Callable[[GuardEvent], None] | None = None,
+        telemetry: Telemetry | None = None,
         marker_action: Action | str = Action.CANCEL,
     ):
         if type(history_bytes) is not int or history_bytes < 0:
@@ -49,6 +51,7 @@ class Guard:
         self._history_bytes = history_bytes
         self._on_record = on_record
         self._on_event = on_event
+        self._telemetry = telemetry
         self._action = Action(marker_action)
         if self._action is Action.CONTINUE:
             raise ValueError("marker action must be PAUSE or CANCEL")
@@ -58,12 +61,13 @@ class Guard:
         cls, *, stop_at: str | list[str], match: str = "literal", ignore_case: bool = False,
         include_match: bool = False, action: Action | str = Action.CANCEL,
         on_event: Callable[[GuardEvent], None] | None = None,
+        telemetry: Telemetry | None = None,
     ) -> "Guard":
         return cls(
             TextDecoder.create(
                 stop_at=stop_at, match=match, ignore_case=ignore_case, include_match=include_match
             ),
-            marker_action=action, on_event=on_event,
+            marker_action=action, on_event=on_event, telemetry=telemetry,
         )
 
     @classmethod
@@ -71,12 +75,13 @@ class Guard:
         cls, *, rules: Iterable[Rule] = (), max_record_bytes: int = 65_536,
         history_bytes: int = 0, on_record: Callable[[dict], None] | None = None,
         on_event: Callable[[GuardEvent], None] | None = None,
+        telemetry: Telemetry | None = None,
     ) -> "Guard":
         if type(max_record_bytes) is not int or max_record_bytes <= 0:
             raise ValueError("max_record_bytes must be a positive integer")
         return cls(
             lambda: JsonLinesDecoder(max_record_bytes), rules=rules, history_bytes=history_bytes,
-            on_record=on_record, on_event=on_event,
+            on_record=on_record, on_event=on_event, telemetry=telemetry,
         )
 
     @classmethod
@@ -91,6 +96,7 @@ class Guard:
         redact: Callable[[str, str], tuple[str, str]] | None = None,
         on_decision: Callable[["SemanticEvent"], None] | None = None,
         on_event: Callable[[GuardEvent], None] | None = None,
+        telemetry: Telemetry | None = None,
     ) -> "SemanticGuard":
         """Evaluate complete text units asynchronously before delivery."""
         from .semantic import SemanticGuard
@@ -101,7 +107,7 @@ class Guard:
             max_unit_bytes=max_unit_bytes, max_record_bytes=max_record_bytes,
             max_context_bytes=max_context_bytes, max_question_bytes=max_question_bytes,
             max_buffer_bytes=max_buffer_bytes,
-            rules=rules, redact=redact, on_decision=on_decision, on_event=on_event,
+            rules=rules, redact=redact, on_decision=on_decision, on_event=on_event, telemetry=telemetry,
         )
 
     def wrap(
@@ -117,12 +123,19 @@ class Guard:
             self._on_record, self._on_event,
         )
         if isinstance(source, AsyncIterable):
-            return AsyncGuardSession(
+            session = AsyncGuardSession(
                 engine, source, cancel_remote, provider_output_tokens, read_timeout, cleanup_timeout
             )
-        if read_timeout is not None:
-            raise ValueError("read_timeout requires an async source")
-        return GuardSession(engine, source, cancel_remote, provider_output_tokens)
+        else:
+            if read_timeout is not None:
+                raise ValueError("read_timeout requires an async source")
+            session = GuardSession(engine, source, cancel_remote, provider_output_tokens)
+        if self._telemetry is not None:
+            kind = "text" if isinstance(engine._decoder, TextDecoder) else (
+                "jsonl" if isinstance(engine._decoder, JsonLinesDecoder) else "custom"
+            )
+            engine.observer = operation(self._telemetry, "session", guard=kind)
+        return session
 
     def awrap(
         self, source: AsyncIterable[Chunk], *,

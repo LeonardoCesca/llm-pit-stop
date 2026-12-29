@@ -3,9 +3,10 @@
 import asyncio
 from collections.abc import AsyncIterable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
-from time import perf_counter
+from time import perf_counter, time_ns
 from typing import cast
 
+from .otel import Telemetry, operation
 from .contracts import Adapter
 from .decision import (
     Assessment, AssessmentFailure, Checkpoint, DecisionEngine, DecisionPolicy,
@@ -161,6 +162,7 @@ class SemanticGuard:
         rules: Iterable[Rule], redact: Callable[[str, str], tuple[str, str]] | None,
         on_decision: Callable[[SemanticEvent], None] | None,
         on_event: Callable[[GuardEvent], None] | None,
+        telemetry: Telemetry | None = None,
     ):
         for name, limit in (
             ("max_unit_bytes", max_unit_bytes), ("max_record_bytes", max_record_bytes),
@@ -200,6 +202,7 @@ class SemanticGuard:
         self._max_buffer = max_buffer_bytes
         self._on_decision = on_decision
         self._on_event = on_event
+        self._telemetry = telemetry
 
     def wrap(
         self, source: AsyncIterable[str], *,
@@ -215,10 +218,15 @@ class SemanticGuard:
             validate()
         decoder = _SemanticDecoder(self._checkpoint, self._settings.max_unit_bytes, self._max_buffer)
         engine = _SemanticEngine(decoder, self._rules, self._settings, self._on_decision, self._on_event)
-        return SemanticSession(AsyncGuardSession(
+        session = SemanticSession(AsyncGuardSession(
             engine, source, cancel_remote, provider_output_tokens, read_timeout, cleanup_timeout,
             before_delivery=engine.assess,
         ), engine)
+        if self._telemetry is not None:
+            engine.observer = operation(
+                self._telemetry, "session", guard="semantic", mode=self._settings.policy.mode.value
+            )
+        return session
 
     awrap = wrap
 
@@ -288,6 +296,7 @@ class _SemanticEngine(_Engine):
         self._first_reason: str | None = None
         self._last_event: SemanticEvent | None = None
         self._evaluator_ms = 0.0
+        self._evaluation_end_ns = 0
         self._auth_failed = self._manual_delivery = False
         self._actions = dict.fromkeys(Action, 0)
         self._failures: dict[str, int] = {}
@@ -317,6 +326,8 @@ class _SemanticEngine(_Engine):
     def _event(self, kind: str) -> None:
         if self._first_reason is None and self._decision.reason:
             self._first_reason = self._decision.reason
+        if self.observer is not None:
+            self.observer.event(kind, self.report)
         if self._on_event is not None:
             self._observe(self._on_event, GuardEvent(kind, self.report))
 
@@ -380,6 +391,8 @@ class _SemanticEngine(_Engine):
         except Exception:
             result = AssessmentFailure.ENGINE_ERROR
         finally:
+            if self.observer is not None:
+                self._evaluation_end_ns = time_ns()
             self._evaluator_ms += (perf_counter() - start) * 1000
         if task is not None and task.cancelling() > cancellations:
             raise asyncio.CancelledError
@@ -401,6 +414,8 @@ class _SemanticEngine(_Engine):
             assessment.input_tokens if assessment else None, assessment.output_tokens if assessment else None,
         )
         self._last_event = event
+        if self.observer is not None:
+            self.observer.decision(event, self._evaluation_end_ns)
         if self._on_decision is not None:
             self._observe(self._on_decision, event)
 

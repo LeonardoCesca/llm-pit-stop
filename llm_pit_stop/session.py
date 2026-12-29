@@ -3,6 +3,7 @@
 import asyncio
 import math
 
+from .otel import Telemetry, operation
 from .recording import Recording, _Recorder
 from .contracts import (
     Adapter,
@@ -22,6 +23,7 @@ class Breakpoint:
         max_response_bytes: int = 1024 * 1024,
         cancel_timeout: float = 1.0,
         record: bool = False,
+        telemetry: Telemetry | None = None,
     ) -> None:
         if type(max_response_bytes) is not int or max_response_bytes <= 0:
             raise ValueError("max_response_bytes must be a positive integer")
@@ -31,6 +33,8 @@ class Breakpoint:
         if type(record) is not bool:
             raise TypeError("record must be a boolean")
         self._record = record
+        self._telemetry = telemetry
+        self._observer = None
         self._recorder: _Recorder | None = None
         self._snapshot: Recording | None = None
         self._finished = asyncio.Event()
@@ -50,6 +54,9 @@ class Breakpoint:
             raise RuntimeError("start requires a READY session")
         if self._record:
             self._recorder = _Recorder(self._max_response_bytes)
+        if self._telemetry is not None:
+            self._observer = operation(self._telemetry, "session", guard="breakpoint")
+        self._chunks = 0
         self._state = SessionState.RUNNING
         self._worker = asyncio.create_task(self._capture(prompt))
 
@@ -70,6 +77,12 @@ class Breakpoint:
         if self._recorder is not None:
             self._snapshot = self._recorder.snapshot(state, self._failure)
             self._recorder = None
+        if self._observer is not None:
+            if self._snapshot is not None:
+                self._observer.measure("recordings", state=state.value)
+                self._observer.measure("recording.size", len(self._buffer))
+            self._observer.finish(state.value, chunks=self._chunks)
+            self._observer = None
         self._finished.set()
 
     async def pause(self) -> None:
@@ -147,6 +160,7 @@ class Breakpoint:
                 self._transport = TransportState.UNKNOWN
 
     def _accept(self, fragment: str) -> None:
+        self._chunks += 1
         if not isinstance(fragment, str):
             self._fail(FailureReason.INVALID_FRAGMENT)
             return

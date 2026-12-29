@@ -72,6 +72,7 @@ class _Engine:
         self._history: list[bytes] = []
         self._on_record = on_record
         self._on_event = on_event
+        self.observer = None
         self._units: Iterator[Unit] = iter(())
         self._eof = False
         self._pending: Record | None = None
@@ -114,6 +115,8 @@ class _Engine:
         return self._decoder.partial if self._decoder is not None else self._partial
 
     def _event(self, kind: str) -> None:
+        if self.observer is not None:
+            self.observer.event(kind, self.report)
         if self._on_event is not None:
             try:
                 self._on_event(GuardEvent(kind, self.report))
