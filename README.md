@@ -4,13 +4,33 @@ Keep approved output from a streaming response and pause or stop at the first un
 
 ## Install and try it
 
-Install the current public release with `python -m pip install llm-pit-stop`. To try the 0.5.0 candidate from this checkout, run `python -m pip install .`. For a local wheel, run `python -m pip install ./llm_pit_stop-0.5.0-py3-none-any.whl` where you saved the file. Import the library as `llm_pit_stop`.
+Install the current public release with `python -m pip install llm-pit-stop`. To try the 0.6.0 candidate from this checkout, run `python -m pip install .`. For a local wheel, run `python -m pip install ./llm_pit_stop-0.6.0-py3-none-any.whl` where you saved the file. Import the library as `llm_pit_stop`.
 
 ```sh
 python -m llm_pit_stop demo-semantic --auto
 ```
 
 The semantic demo runs offline with synthetic probabilities. A literal match on “tomorrow” marks both “We cannot guarantee delivery tomorrow” and “We guarantee delivery tomorrow.” The simulated evaluator recommends a pause for the promise. Shadow mode delivers all four lines. Enforce mode pauses after reading the third line and delivers the fourth only after you discard the pending promise. The demo prints the exact text each consumer received, including when all four lines arrived in one block.
+
+## Agent Checkpoint & Recovery (0.6.0)
+
+Persist completed agent steps and tool results across process restarts. A
+completed step returns its saved result without calling the provider again.
+
+```python
+from llm_pit_stop import AgentRun
+
+run = AgentRun("agent.sqlite3", run_id="job-42", workflow_version="1")
+result = run.step("classify", lambda key: {"category": "billing"},
+                  input={"ticket": 42}, retry_safe=True)
+print(result)
+```
+
+Sync and async callbacks receive stable idempotency keys. Failed operations
+can be retried explicitly; unknown external outcomes require reconciliation
+instead of blind duplication. SQLite persists the local journal with no new
+dependency. Supports optional OpenTelemetry. See the [recovery guide and
+offline demo](AGENT_RECOVERY.md).
 
 ## OpenTelemetry (0.5.0)
 

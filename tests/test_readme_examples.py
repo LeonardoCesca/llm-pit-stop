@@ -12,7 +12,7 @@ def _snippets():
     return re.findall(r"```python\n(.*?)\n```", readme.read_text(encoding="utf-8"), re.S)
 
 
-def test_readme_examples_execute_verbatim(monkeypatch, capsys):
+def test_readme_examples_execute_verbatim(monkeypatch, capsys, tmp_path):
     from llm_pit_stop.providers import jev
 
     class MockJev:
@@ -45,10 +45,14 @@ def test_readme_examples_execute_verbatim(monkeypatch, capsys):
     monkeypatch.setenv("LLM_PIT_STOP_LIVE_MODEL", "synthetic/model")
     monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(acompletion=mocked_completion))
     snippets = _snippets()
-    assert len(snippets) == 7
+    assert len(snippets) == 8
+    monkeypatch.chdir(tmp_path)
     for index, snippet in enumerate(snippets):
         globals_ = {"__name__": "__main__"}
         exec(compile(snippet, f"README.md example {index + 1}", "exec"), globals_)
+        if "from llm_pit_stop import AgentRun" in snippet:
+            assert globals_["result"] == {"category": "billing"}
+            assert globals_["run"].status()[0]["state"] == "DONE"
         if "async def run(stream, emit):" in snippet:
             async def exercise():
                 delivered = []
