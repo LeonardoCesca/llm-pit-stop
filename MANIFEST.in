@@ -20,3 +20,5 @@ recursive-include observability *.md *.yaml *.json
 include AGENT_RECOVERY.md examples/agent_checkpoint.py
 
 include RELIABILITY.md
+
+include PROVIDER_CANCELLATION.md examples/provider_cancellation.py

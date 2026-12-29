@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.6.1 (unreleased)
+## 0.6.2 (unreleased)
+
+- Add opt-in, request-scoped OpenAI background and vLLM async engine cancellation hooks.
+- Record cancellation attempt duration separately from local cleanup. Keep existing hook and report contracts.
+- Include an offline example and mock SDK transport tests. No new mandatory dependency.
+
+## 0.6.1
 
 - Run async agent checkpoint claims and writes off the event loop. Preserve committed results during cancellation and avoid executing callbacks after a cancelled claim.
 - Require reconciliation if a callback returned but its result could not be serialized or committed. Fail closed when attempt history is inconsistent.
