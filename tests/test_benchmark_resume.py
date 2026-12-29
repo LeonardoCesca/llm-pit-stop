@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
+
 from llm_pit_stop import Assessment, benchmark
 from llm_pit_stop.__main__ import cli
 
@@ -13,9 +14,12 @@ def data(tmp_path):
     p.write_text(
         json.dumps(
             [
-                dict(
-                    text=f"passage-{i}", label=i % 2, question="violation?", _guard=None
-                )
+                {
+                    "text": f"passage-{i}",
+                    "label": i % 2,
+                    "question": "violation?",
+                    "_guard": None,
+                }
                 for i in range(4)
             ]
         )

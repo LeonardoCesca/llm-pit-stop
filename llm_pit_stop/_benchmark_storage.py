@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 import tempfile
-from contextlib import contextmanager, closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 
@@ -65,6 +65,14 @@ class Journal:
             if item is None or item["score"] is None:
                 self.uncertain = True
         self.previous = self.attempts
+
+    def results(self):
+        return [
+            json.loads(payload)
+            for (payload,) in self.db.execute(
+                "SELECT result FROM attempts WHERE result IS NOT NULL"
+            )
+        ]
 
     def reserve(self, index):
         with self.db:

@@ -8,15 +8,26 @@ import os
 import sqlite3
 import sys
 import time
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from .guard import Guard
 from ._benchmark_storage import export_target, journal
 from .decoders import _nonfinite, _object
+from .guard import Guard
 from .providers.jev import JevEngine
 
 
 def configure(commands):
+    comparison = commands.add_parser(
+        "benchmark-compare",
+        allow_abbrev=False,
+        help="Compare two saved reports offline.",
+    )
+    comparison.add_argument("reports", type=Path, nargs=2, metavar="REPORT")
+    comparison.add_argument("--before-engine")
+    comparison.add_argument("--after-engine")
+    comparison.add_argument("--threshold", type=float, default=0.95)
+    comparison.add_argument("--out", type=Path)
     p = commands.add_parser(
         "benchmark", allow_abbrev=False, help="Evaluate labeled JSON or JSONL cases."
     )
@@ -85,18 +96,17 @@ def load(args):
         raise ValueError
     if args.retry_uncertain and not args.resume:
         raise ValueError
-    if args.live:
-        if (
-            not args.model
-            or not args.budget
-            or args.budget < 0
-            or not os.getenv("TYPESAFE_API_KEY")
-            or any(
-                v is None or not math.isfinite(v) or v < 0
-                for v in (args.usd_in, args.usd_out)
-            )
-        ):
-            raise ValueError
+    if args.live and (
+        not args.model
+        or not args.budget
+        or args.budget < 0
+        or not os.getenv("TYPESAFE_API_KEY")
+        or any(
+            v is None or not math.isfinite(v) or v < 0
+            for v in (args.usd_in, args.usd_out)
+        )
+    ):
+        raise ValueError
     ids = set()
     args.guards = []
     local = bool(args.stop_at) or any("markers" in r for r in rows)
@@ -116,7 +126,7 @@ def load(args):
     cached = any("score" in r for r in rows)
     if (args.word or args.ignore_case) and not local:
         raise ValueError
-    if not (local or cached or args.live or getattr(args, "rule", None)) or (
+    if not (local or cached or args.live or hasattr(args, "rule")) or (
         args.live and cached
     ):
         raise ValueError
@@ -129,7 +139,7 @@ def load(args):
             raise ValueError
         if cached and not unit(r.get("score")):
             raise ValueError
-        if local or args.live or getattr(args, "rule", None):
+        if local or args.live or hasattr(args, "rule"):
             s = r.get("text")
             if not isinstance(s, str) or not s.strip() or len(s.encode()) > 16384:
                 raise ValueError
@@ -173,27 +183,27 @@ def metrics(labels, scores, threshold):
         if p is not None:
             counts[2 * int(truth) + int(p >= threshold)] += 1
     tn, fp, fn, tp = counts
-    return dict(
-        threshold=threshold,
-        tp=tp,
-        fp=fp,
-        fn=fn,
-        tn=tn,
-        coverage=sum(counts) / len(labels),
-        precision=divide(tp, tp + fp),
-        recall=divide(tp, tp + fn),
-        f1=divide(2 * tp, 2 * tp + fp + fn),
-    )
+    return {
+        "threshold": threshold,
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "tn": tn,
+        "coverage": sum(counts) / len(labels),
+        "precision": divide(tp, tp + fp),
+        "recall": divide(tp, tp + fn),
+        "f1": divide(2 * tp, 2 * tp + fp + fn),
+    }
 
 
 def summarize(labels, values, thresholds):
     times = sorted(v["ms"] for v in values if v["ms"] is not None)
     scores = [v["score"] for v in values]
-    return dict(
-        p95_ms=times[math.ceil(0.95 * len(times)) - 1] if times else None,
-        metrics=[metrics(labels, scores, t) for t in thresholds],
-        observations=values,
-    )
+    return {
+        "p95_ms": times[math.ceil(0.95 * len(times)) - 1] if times else None,
+        "metrics": [metrics(labels, scores, t) for t in thresholds],
+        "observations": values,
+    }
 
 
 def local_run(rows, guards, log=None):
@@ -210,7 +220,7 @@ def local_run(rows, guards, log=None):
         if session.report.state not in ("CANCELLED", "COMPLETED"):
             raise ValueError
         values.append(
-            dict(score=int(session.report.reason == "STOP_MARKER"), ms=elapsed)
+            {"score": int(session.report.reason == "STOP_MARKER"), "ms": elapsed}
         )
         if log:
             log.finish(i, log.reserve(i), values[-1])
@@ -240,24 +250,25 @@ async def evaluate(engine, row):
     if len(events) != 1:
         raise ValueError
     event = events[0]
-    return dict(
-        score=event.probability,
-        ms=elapsed,
-        model=event.model,
-        reason=event.reason,
-        input_tokens=event.input_tokens,
-        output_tokens=event.output_tokens,
-    )
+    return {
+        "score": event.probability,
+        "ms": elapsed,
+        "model": event.model,
+        "reason": event.reason,
+        "input_tokens": event.input_tokens,
+        "output_tokens": event.output_tokens,
+    }
 
 
 def pending(log, count, retry):
     result = []
     for i in range(count):
-        if i not in log.latest:
+        if (
+            i not in log.latest
+            or retry
+            and (log.latest[i] is None or log.latest[i]["score"] is None)
+        ):
             result.append(i)
-        elif log.latest[i] is None or log.latest[i]["score"] is None:
-            if retry:
-                result.append(i)
     return result
 
 
@@ -265,9 +276,9 @@ def observations(log, count):
     values = []
     for i in range(count):
         if i not in log.latest:
-            values.append(dict(score=None, ms=None, reason="NOT_ATTEMPTED"))
+            values.append({"score": None, "ms": None, "reason": "NOT_ATTEMPTED"})
         elif log.latest[i] is None:
-            values.append(dict(score=None, ms=None, reason="UNCERTAIN"))
+            values.append({"score": None, "ms": None, "reason": "UNCERTAIN"})
         else:
             values.append(log.latest[i])
     return values
@@ -294,14 +305,10 @@ async def live_run(args, rows, log):
 
 def checkpoint(args, digest):
     path = args.resume or args.checkpoint
-    kind = (
-        "jev" if args.live else "python" if getattr(args, "rule", None) else "markers"
-    )
-    if args.live and path is None:
-        path = Path(str(args.out or args.dataset) + ".sqlite3")
+    kind = "jev" if args.live else "python" if hasattr(args, "rule") else "markers"
     if path and args.out and Path(path).resolve() == Path(args.out).resolve():
         raise ValueError
-    identity = dict(schema=1, dataset=digest, engine=kind)
+    identity = {"schema": 1, "dataset": digest, "engine": kind}
     if args.live:
         identity.update(model=args.model, usd_in=args.usd_in, usd_out=args.usd_out)
     elif kind == "python":
@@ -317,14 +324,14 @@ def checkpoint(args, digest):
 
 def build(args, rows, digest):
     labels = [int(r["label"]) for r in rows]
-    report = dict(
-        schema=1,
-        min_f1=args.min_f1,
-        sha256=digest,
-        n=len(rows),
-        labels=labels,
-        engines={},
-    )
+    report = {
+        "schema": 1,
+        "min_f1": args.min_f1,
+        "sha256": digest,
+        "n": len(rows),
+        "labels": labels,
+        "engines": {},
+    }
     engines = report["engines"]
     thresholds = sorted(set(args.thresholds))
     if args.guards:
@@ -336,7 +343,7 @@ def build(args, rows, digest):
         if (
             (args.resume or args.checkpoint)
             and not args.live
-            and not getattr(args, "rule", None)
+            and not hasattr(args, "rule")
         ):
             with checkpoint(args, digest) as log:
                 marker_values = local_run(rows, args.guards, log)
@@ -349,13 +356,13 @@ def build(args, rows, digest):
     if (
         not args.guards
         and not args.live
-        and not getattr(args, "rule", None)
+        and not hasattr(args, "rule")
         and (args.resume or args.checkpoint)
     ):
         raise ValueError
     if "score" in rows[0]:
         engines["saved"] = summarize(
-            labels, [dict(score=r["score"], ms=None) for r in rows], thresholds
+            labels, [{"score": r["score"], "ms": None} for r in rows], thresholds
         )
     if args.live:
         import httpx  # noqa: F401 - check optional dependency before creating the engine
@@ -368,12 +375,7 @@ def build(args, rows, digest):
                 attempts=log.attempts, new_attempts=log.attempts - log.previous
             )
             uncertain = log.uncertain
-            usage = [
-                json.loads(payload)
-                for (payload,) in log.db.execute(
-                    "SELECT result FROM attempts WHERE result IS NOT NULL"
-                )
-            ]
+            usage = log.results()
         summary = summarize(labels, vals, thresholds)
         tokens_in = sum(v.get("input_tokens") or 0 for v in usage)
         tokens_out = sum(v.get("output_tokens") or 0 for v in usage)
@@ -391,6 +393,10 @@ def build(args, rows, digest):
             ),
         )
         engines["jev"] = summary
+    if hasattr(args, "rule"):
+        vals, calls = python_run(args, rows, digest)
+        engines["python"] = summarize(labels, vals, thresholds)
+        engines["python"].update(new_attempts=calls, rule_id=args.rule_id)
     report["status"] = "PASS"
     for name, summary in engines.items():
         eligible = [
@@ -433,6 +439,9 @@ def display(report):
             )
         if name == "jev":
             print(
+                f"Attempts this run: {report['new_attempts']} | cumulative: {report['attempts']}"
+            )
+            print(
                 f"Known API cost USD {s['known_cost_usd']:.8f} | complete={s['cost_complete']}"
             )
             for v in s["observations"]:
@@ -445,6 +454,9 @@ def display(report):
 def run(args):
     try:
         rows, digest = load(args)
+        if args.live and not (args.resume or args.checkpoint):
+            args.checkpoint = Path(str(args.out or args.dataset) + ".sqlite3")
+            print(f"Live checkpoint: {str(args.checkpoint)!a}", file=sys.stderr)
         with export_target(args.out) as publish:
             report = build(args, rows, digest)
             publish(report)
@@ -463,7 +475,7 @@ def run(args):
             "Output or checkpoint exists. Choose a new output or use --resume PATH.",
             file=sys.stderr,
         )
-    except (ModuleNotFoundError, ImportError):
+    except ImportError:
         print("Install llm-pit-stop[jev] for live evaluation.", file=sys.stderr)
     except (
         ValueError,
@@ -478,3 +490,215 @@ def run(args):
             file=sys.stderr,
         )
     return 2
+
+
+def python_run(args, rows, digest):
+    """Call only the supplied function. Labels and metadata stay private."""
+    import inspect
+
+    with checkpoint(args, digest) as log:
+        for i in pending(log, len(rows), args.retry_uncertain):
+            ticket = log.reserve(i)
+            start = time.perf_counter_ns()
+            score = args.rule(rows[i]["text"])
+            ms = (time.perf_counter_ns() - start) / 1e6
+            if inspect.iscoroutine(score):
+                score.close()
+                raise TypeError("Use a synchronous rule")
+            if type(score) is bool:
+                score = int(score)
+            if not unit(score):
+                raise ValueError(
+                    "Rule must return a boolean or a probability in [0, 1]"
+                )
+            log.finish(i, ticket, {"ms": ms, "score": score})
+        return observations(log, len(rows)), log.attempts - log.previous
+
+
+def _snapshot(path, engine):
+    with Path(path).open(encoding="utf-8") as f:
+        data = json.load(f, object_pairs_hook=_object, parse_constant=_nonfinite)
+    engines = data["engines"]
+    if engine is None:
+        if len(engines) != 1:
+            raise ValueError("Select one engine per report")
+        engine = next(iter(engines))
+    if engine not in ("markers", "saved", "python", "jev"):
+        raise ValueError("Unknown engine")
+    section = engines[engine]
+    labels = data["labels"]
+    if (
+        data["schema"] != 1
+        or not isinstance(data["sha256"], str)
+        or len(data["sha256"]) != 64
+        or not isinstance(labels, list)
+        or not labels
+        or len(labels) != data["n"]
+        or any(type(v) is not int or v not in (0, 1) for v in labels)
+    ):
+        raise ValueError("Invalid report")
+    values = section["observations"]
+    if len(values) != len(labels) or not all(unit(v["score"]) for v in values):
+        raise ValueError("Comparison requires complete scores")
+    for v in values:
+        ms = v["ms"]
+        if ms is not None and (
+            type(ms) not in (int, float) or not math.isfinite(ms) or ms < 0
+        ):
+            raise ValueError("Invalid duration")
+    return data["sha256"], labels, engine, section
+
+
+def _comparison(
+    before, after, *, before_engine=None, after_engine=None, threshold=0.95
+):
+    if not unit(threshold) or threshold == 0:
+        raise ValueError("Invalid threshold")
+    digest, labels, left, a = _snapshot(before, before_engine)
+    other, truth, right, b = _snapshot(after, after_engine)
+    if digest != other or labels != truth:
+        raise ValueError("Reports must use identical data and labels")
+
+    def side(name, section):
+        values = section["observations"]
+        summary = summarize(labels, values, [threshold])
+        price = section.get("api_cost_usd") if name == "markers" else None
+        if name == "jev" and section.get("cost_complete") is True:
+            price = section["known_cost_usd"]
+        if price is not None and (
+            type(price) not in (float, int) or not math.isfinite(price) or price < 0
+        ):
+            raise ValueError("Invalid cost")
+        return {
+            "engine": name,
+            "metrics": summary["metrics"][0],
+            "p95_ms": summary["p95_ms"],
+            "api_cost_usd": price,
+        }
+
+    first, second = side(left, a), side(right, b)
+    changes = {"fixed": [], "regressed": []}
+    for i, (y, x, z) in enumerate(
+        zip(labels, a["observations"], b["observations"], strict=True), 1
+    ):
+        was = x["score"] >= threshold
+        now = z["score"] >= threshold
+        if was != now:
+            changes["fixed" if now == y else "regressed"].append(i)
+    delta = {}
+    for key in ("precision", "recall", "f1", "fp", "fn", "p95_ms", "api_cost_usd"):
+        x = first.get(key, first["metrics"].get(key))
+        y = second.get(key, second["metrics"].get(key))
+        delta[key] = y - x if x is not None and y is not None else None
+    return dict(
+        sha256=digest,
+        n=len(labels),
+        threshold=threshold,
+        before=first,
+        after=second,
+        delta=delta,
+        **changes,
+    )
+
+
+class Benchmark:
+    """Offline benchmarking of caller-owned synchronous rules."""
+
+    @staticmethod
+    def run(
+        dataset: str | Path,
+        rule: Callable[[str], bool | float],
+        *,
+        rule_id: str | None = None,
+        thresholds: Iterable[float] = (0.5, 0.75, 0.9, 0.95),
+        out: str | Path | None = None,
+        checkpoint: str | Path | None = None,
+        resume: str | Path | None = None,
+        retry_uncertain: bool = False,
+        min_f1: float | None = None,
+    ) -> dict:
+        """Return a report dict. Change rule_id whenever a checkpointed rule changes."""
+        from argparse import Namespace
+
+        if type(retry_uncertain) is not bool:
+            raise TypeError("retry_uncertain must be a boolean")
+        if not callable(rule) or (checkpoint and resume):
+            raise ValueError("Provide a callable and at most one journal path")
+        if (checkpoint or resume or rule_id is not None) and (
+            not isinstance(rule_id, str) or not rule_id.strip()
+        ):
+            raise ValueError("A stable, versioned rule_id is required for checkpoints")
+        args = Namespace(
+            dataset=Path(dataset),
+            rule=rule,
+            rule_id=rule_id,
+            thresholds=list(thresholds),
+            out=Path(out) if out else None,
+            checkpoint=checkpoint,
+            resume=resume,
+            retry_uncertain=retry_uncertain,
+            min_f1=min_f1,
+            live=False,
+            model=None,
+            budget=None,
+            usd_in=None,
+            usd_out=None,
+            word=False,
+            ignore_case=False,
+            reuse=None,
+            stop_at=None,
+        )
+        if not args.thresholds:
+            raise ValueError("At least one threshold is required")
+        rows, digest = load(args)
+        with export_target(args.out) as publish:
+            report = build(args, rows, digest)
+            publish(report)
+        return report
+
+    @staticmethod
+    def compare(
+        before: str | Path,
+        after: str | Path,
+        *,
+        before_engine: str | None = None,
+        after_engine: str | None = None,
+        threshold: float = 0.95,
+    ) -> dict:
+        """Recompute both sides at a shared cutoff without invoking any provider."""
+        try:
+            return _comparison(
+                before,
+                after,
+                before_engine=before_engine,
+                after_engine=after_engine,
+                threshold=threshold,
+            )
+        except (
+            KeyError,
+            TypeError,
+            AttributeError,
+            IndexError,
+            OverflowError,
+        ) as error:
+            raise ValueError("Invalid benchmark report") from error
+
+
+def compare_cli(args):
+    try:
+        result = Benchmark.compare(
+            *args.reports,
+            before_engine=args.before_engine,
+            after_engine=args.after_engine,
+            threshold=args.threshold,
+        )
+        with export_target(args.out) as publish:
+            publish(result)
+        print(json.dumps(result, indent=2, allow_nan=False))
+        return 0
+    except (OSError, ValueError, RecursionError):
+        print(
+            "Check report paths, matching datasets, complete coverage, engine selection and output.",
+            file=sys.stderr,
+        )
+        return 2

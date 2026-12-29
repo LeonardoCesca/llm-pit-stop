@@ -58,6 +58,8 @@ def cli(argv: list[str] | None = None) -> int:
     from . import benchmark
     benchmark.configure(commands)
     options = parser.parse_args(args)
+    if options.command == "benchmark-compare":
+        return benchmark.compare_cli(options)
     if options.command == "benchmark":
         return benchmark.run(options)
     if options.auto and (options.budget is not None or options.model is not None):
