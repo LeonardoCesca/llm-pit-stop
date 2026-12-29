@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- Document the reproducible deadline benchmark and publish its offline results in the repository.
+- Add a checkout-only benchmark harness with frozen bilingual fixtures, replay, and isolated wheel measurements.
+- Run the offline benchmark in CI on Windows and Linux.
+
 ## 0.3.0
 
 - Add `Guard.semantic` for async line and JSON Lines evaluation with a caller-owned decision engine.
