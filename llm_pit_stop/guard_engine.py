@@ -72,6 +72,7 @@ class _Engine:
         self._history: list[bytes] = []
         self._on_record = on_record
         self._on_event = on_event
+        self.observer = None
         self._units: Iterator[Unit] = iter(())
         self._eof = False
         self._pending: Record | None = None
@@ -113,7 +114,18 @@ class _Engine:
     def partial(self) -> str | bytes:
         return self._decoder.partial if self._decoder is not None else self._partial
 
+    def _notify_telemetry(self, kind, *, usage_complete=None, coverage_complete=None):
+        # Forward only the fields needed for telemetry, without allocating a full report.
+        self.observer.event(
+            kind, self._decision.reason, self._chunks, self.remote.value,
+            action=self._decision.action.value, tokens=self.tokens,
+            marker_index=self._marker.index if self._marker is not None else None,
+            usage_complete=usage_complete, coverage_complete=coverage_complete,
+        )
+
     def _event(self, kind: str) -> None:
+        if self.observer is not None:
+            self._notify_telemetry(kind)
         if self._on_event is not None:
             try:
                 self._on_event(GuardEvent(kind, self.report))

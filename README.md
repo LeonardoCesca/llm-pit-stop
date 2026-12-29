@@ -4,13 +4,17 @@ Keep approved output from a streaming response and pause or stop at the first un
 
 ## Install and try it
 
-Install the current public release with `python -m pip install llm-pit-stop`. To try the 0.4.1 candidate from this checkout, run `python -m pip install .`. For a local wheel, run `python -m pip install ./llm_pit_stop-0.4.1-py3-none-any.whl` where you saved the file. Import the library as `llm_pit_stop`.
+Install the current public release with `python -m pip install llm-pit-stop`. To try the 0.5.0 candidate from this checkout, run `python -m pip install .`. For a local wheel, run `python -m pip install ./llm_pit_stop-0.5.0-py3-none-any.whl` where you saved the file. Import the library as `llm_pit_stop`.
 
 ```sh
 python -m llm_pit_stop demo-semantic --auto
 ```
 
 The semantic demo runs offline with synthetic probabilities. A literal match on “tomorrow” marks both “We cannot guarantee delivery tomorrow” and “We guarantee delivery tomorrow.” The simulated evaluator recommends a pause for the promise. Shadow mode delivers all four lines. Enforce mode pauses after reading the third line and delivers the fourth only after you discard the pending promise. The demo prints the exact text each consumer received, including when all four lines arrived in one block.
+
+## OpenTelemetry (0.5.0)
+
+Install `python -m pip install ".[otel]"` from this checkout. Import `Telemetry` from `llm_pit_stop.otel` and pass `telemetry=Telemetry()` to a guard to use your application's existing providers. Use `Telemetry(traces=False)` for metrics only. To sample traces, configure the application SDK. No global setup or exporter is required by the library. See the [console demo, metrics, trace contract and Grafana stack](observability/README.md).
 
 ## Record & Replay
 
