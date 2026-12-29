@@ -1,5 +1,7 @@
 # Local streaming benchmarks
 
+The [checkout-only deadline benchmark](benchmarks/README.md) pairs the published 0.3.0 wheel with the maintenance candidate and runs the frozen 1,000-case synthetic corpus. The measurements below describe earlier release comparisons.
+
 ## 0.3.0 versus the published 0.2.0
 
 The benchmark ran on Windows 11 build 26300 with Python 3.12.0. A single process alternated the 0.2.0 wheel and 0.3.0 source workloads. Each scenario processed 10,000 valid records with three warmups and 20 measured repetitions. This measures local execution with the semantic engine disabled.
