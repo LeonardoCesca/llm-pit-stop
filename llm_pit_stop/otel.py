@@ -63,6 +63,9 @@ class Telemetry:
             "replays",
             "benchmarks",
             "benchmark.cases",
+            "agent.steps",
+            "agent.cache_hits",
+            "agent.retries",
         ):
             self._metrics[name] = meter.create_counter(_PREFIX + name)
         self._metrics["sessions.active"] = meter.create_up_down_counter(
@@ -74,6 +77,7 @@ class Telemetry:
             "replay.duration",
             "benchmark.duration",
             "recording.size",
+            "agent.step.duration",
         ):
             self._metrics[name] = meter.create_histogram(
                 _PREFIX + name, unit="By" if name == "recording.size" else "s"
@@ -204,7 +208,7 @@ class _Operation:
             return
         self.done = True
         elapsed = perf_counter() - self.start
-        failed = state in ("ERROR", "FAILED")
+        failed = state in ("ERROR", "FAILED", "UNCERTAIN")
         if self.name == "session":
             self.measure("sessions.active", -1)
             self.measure("session.duration", elapsed, state=state)
@@ -220,6 +224,9 @@ class _Operation:
         elif self.name == "replay":
             self.measure("replays", state=state)
             self.measure("replay.duration", elapsed, state=state)
+        elif self.name == "agent.step":
+            self.measure("agent.steps", state=state)
+            self.measure("agent.step.duration", elapsed, state=state)
         elif self.name.startswith("benchmark"):
             self.measure("benchmarks", state=state)
             self.measure("benchmark.duration", elapsed, state=state)

@@ -1,5 +1,6 @@
 """Recover the text received before stopping a streamed response."""
 
+from .agent import AgentRun, CheckpointConflict, RecoveryRequired
 from .adapters import AsyncIterableAdapter, EventStreamAdapter, LiteLLMAdapter
 from .contracts import (
     Adapter,
@@ -21,6 +22,9 @@ from .recording import Recording
 from .benchmark import Benchmark
 
 __all__ = [
+    "AgentRun",
+    "CheckpointConflict",
+    "RecoveryRequired",
     "Adapter",
     "Action",
     "AllowedValues",
